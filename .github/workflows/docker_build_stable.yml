@@ -1,8 +1,7 @@
 name: Docker Build Stable
 
 on:
-  release:
-    types: [published]
+  workflow_dispatch:
   
 jobs:
   build_publish_docker_container:

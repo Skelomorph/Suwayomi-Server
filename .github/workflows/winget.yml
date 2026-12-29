@@ -7,8 +7,6 @@ on:
         description: Version
         required: false
         type: string
-  release:
-    types: [published]
 
 jobs:
   publish:

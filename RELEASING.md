@@ -1,0 +1,93 @@
+# Suwayomi Server Mod Release Workflow
+
+Follow this checklist for every server mod release.
+
+## 1. Prepare the release
+
+1. If rebasing on a new upstream Suwayomi-Server commit/image:
+   - Update the `FROM ghcr.io/suwayomi/suwayomi-server@sha256:...` digest in `Dockerfile`.
+   - Merge/rebase fork onto upstream and confirm all fork patches are still present:
+     - `ArchiveBridge.kt` + `ChapterForDownload.restoreFromArchive`
+     - `DownloadManager.isChapterPending` + `ChapterType.isDownloaded`
+     - `JavalinSetup.PATH_PAGE_PATTERN` 503 page-error mapping
+     - `KcefHelper.utf8Document` + `KcefWebViewProvider` (PR #2623)
+     - `ModController.kt` + `GlobalAPI.kt` `/api/v1/mod` routes
+2. Update `CHANGELOG-mod.md`, `README.md`, `UPGRADING.md` and default `config/server.conf` if needed.
+3. Run checks:
+   ```bash
+   ./gradlew -Dorg.gradle.jvmargs=-Xmx4g :server:test :server:shadowJar --no-daemon
+   ```
+   Confirm the **fat jar** exists at `server/build/Suwayomi-Server-v<version>.jar`
+   (do NOT use the thin `server/build/libs/server-1.0.jar`; it lacks dependencies and fails with
+   `NoClassDefFoundError: kotlinx.coroutines.GlobalScope`).
+   Verify jar markers (`jar tf`):
+   `suwayomi/tachidesk/archive/ArchiveBridge.class`, `ModController.class`,
+   `DownloadManager.class`, `ChapterType.class`, `JavalinSetup.class`, `kotlinx/coroutines/GlobalScope.class`.
+4. Runtime-test the Docker toolkit where possible:
+   - `docker compose config` / `docker compose up -d --build`, fresh volume should seed
+     `data/server.conf`, WebUI 200, `/api/v1/mod/devices` 200 (auth NONE) or 401 (auth enabled).
+   - Never run a full Docker build on a production homelab host if disk/RAM is tight; use CI or a
+     test host.
+
+## 2. Publish to GitHub + GHCR
+
+1. Commit on `master` and push:
+   ```bash
+   git add -A
+   git update-index --chmod=+x scripts/install.sh scripts/update.sh docker/entrypoint.sh
+   git commit -m "Mod v1: ..."
+   git push origin master
+   ```
+2. Create and push a tag:
+   ```bash
+   git tag v1.0.0-mod.N
+   git push origin v1.0.0-mod.N
+   ```
+3. GitHub Actions `Publish Docker image` builds the multi-stage Dockerfile and pushes:
+   - `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.N`
+   - `ghcr.io/skelomorph/suwayomi-server:latest`
+   Verify the workflow succeeds and test the image if possible.
+4. Create a GitHub release for the tag and attach the built **fat jar**
+   (`Suwayomi-Server-Mod-1.0.jar`) plus any release notes; keep `config/server.conf`,
+   `docker-compose.yml`, `Dockerfile`, and `UPGRADING.md` in the repo.
+   Do not let upstream release workflows publish; they are restricted (`upstream-v*` only for
+   `CI Publish`, release triggers removed from `Docker Build Stable`/`Publish to WinGet`).
+5. Copy the fat jar and updated docs to
+   `C:\Users\tylor\OpenCodeWork\HomeLab\artifacts\` and
+   `Y:\Ventoy\Software Configs\AI\HomeLab\artifacts\`; verify SHA256.
+
+## 3. Homelab deployment (nc-new)
+
+1. Pre-flight/backup:
+   ```bash
+   cd /opt/suwayomi
+   STAMP=$(date -u +%Y%m%d-%H%M%S)
+   sudo cp -a docker-compose.yml docker-compose.yml.bak-$STAMP
+   sudo cp -a patched/tachidesk_latest.jar patched/tachidesk_latest.jar.pre-$STAMP
+   sudo cp -a guard.expected.json guard.expected.json.bak-$STAMP
+   ```
+2. Upload fat jar to `/tmp/suwayomi-mod.jar`; record `sha256sum`.
+3. Stop service, install jar, update guard:
+   ```bash
+   sudo docker compose stop suwayomi
+   sudo install -m 644 /tmp/suwayomi-mod.jar /opt/suwayomi/patched/tachidesk_latest.jar
+   # update guard.expected.json jar_sha256 to the new hash (keep jar_path/mount_target/markers),
+   # chmod 600; remove /opt/suwayomi/guard.blocked after fixing
+   sudo docker compose up -d --force-recreate suwayomi
+   ```
+4. Verify:
+   - `web 200` at `http://192.168.0.15:4567/`
+   - host and `docker exec suwayomi sha256sum /home/suwayomi/startup/tachidesk_latest.jar` match
+   - `sudo python3 /opt/suwayomi/archive/suwayomi_guard.py` returns 0
+   - `curl http://172.22.0.1:4579/health` returns 200
+   - `curl -o /dev/null -w '%{http_code}' http://192.168.0.15:4567/api/v1/mod/devices` returns 401
+     with UI_LOGIN (or 200 with NONE)
+5. Record the restart/update in HomeLab `docs/status-notes.js` (exact monitor name
+   `Suwayomi WebUI`) and `docs/changelog.md`, publish with `scripts/publish-status-changelog.ps1`
+   (`VERIFY PASS`), and copy both files to Y: if sync does not push automatically.
+
+## 4. Rollback
+- Stop container, restore `docker-compose.yml.bak-*`, `tachidesk_latest.jar.pre-*`,
+  `guard.expected.json.bak-*`, remove `guard.blocked`, then `docker compose up -d --force-recreate`.
+- For image rollback: restore pinned image digest in compose; for data issues restore pre-upgrade
+  backups.
