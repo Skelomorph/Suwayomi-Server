@@ -183,6 +183,15 @@ class Handler(BaseHTTPRequestHandler):
                     "archive_rel": e["pack"] + "@" + str(e["offset"]),
                 }))
                 ac.bump_stats({"unarchived": 1})
+                ac.update_archive_metrics(
+                    lambda m: m.update(
+                        {
+                            "restoresTotal": int(m.get("restoresTotal", 0)) + 1,
+                            "lastRestoreAt": int(now),
+                            "freeBytes": ac._free_bytes(ac.DOWNLOADS),
+                        }
+                    )
+                )
             ac.log("restored %s (chapter %s) for request id=%s" % (rel, e.get("chapter_id"), req.get("chapter_id")))
             self._send(200, {"restored": True, "rel": rel, "size": len(file_bytes)})
         except Exception as ex:

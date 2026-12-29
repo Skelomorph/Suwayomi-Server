@@ -395,10 +395,10 @@
       '<div class="sd-section">Devices</div>' +
       '<div class="sd-devices" data-d="devices"></div>' +
       '<div class="sd-section">Active page transfers</div>' +
-      '<div class="sd-table-wrap"><table><thead><tr><th>Started</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Elapsed</th></tr></thead><tbody data-d="active"></tbody></table></div>' +
+      '<div class="sd-table-wrap"><table><thead><tr><th>Started</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Route</th><th>Elapsed</th></tr></thead><tbody data-d="active"></tbody></table></div>' +
       '<div class="sd-section">Recent sends &amp; archive activity</div>' +
-      '<div class="sd-table-wrap"><table><thead><tr><th>Time</th><th>Kind</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Status</th><th>Bytes</th><th>Duration</th><th>Detail</th></tr></thead><tbody data-d="recent"></tbody></table></div>' +
-      '<div class="sd-note">Archive restores with no device belong to the server download queue; page sends show the requesting device from Tsumiru Mod clients.</div>';
+      '<div class="sd-table-wrap"><table><thead><tr><th>Time</th><th>Kind</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Route</th><th>Status</th><th>Bytes</th><th>Duration</th><th>Detail</th></tr></thead><tbody data-d="recent"></tbody></table></div>' +
+      '<div class="sd-note">Routes: local = server downloads folder; archive restored = restored from host archive; source online = fetched from the source. Archive restores with no device belong to the server download queue; page sends show the requesting device from Tsumiru Mod clients.</div>';
     distRefs = {};
     Array.prototype.forEach.call(el.querySelectorAll("[data-d]"), function (n) {
       distRefs[n.getAttribute("data-d")] = n;
@@ -421,6 +421,13 @@
     return "sd-bad";
   }
 
+  function distRouteLabel(route) {
+    if (route === "local") return "Local";
+    if (route === "archive_restored") return "Archive restored";
+    if (route === "source_online") return "Source online";
+    return route ? String(route) : "—";
+  }
+
   function distRender() {
     if (!distOverlay || !distOverlay.isConnected) return;
     var c = distTheme || distThemeColors();
@@ -440,6 +447,7 @@
     }
     var d = distData.distribution || {};
     var counters = d.counters || {};
+    var cache = distData.archiveCache || {};
     var devices = distData.devices || [];
     var active = d.active || [];
     var recent = (d.recent || []).slice().reverse();
@@ -452,9 +460,15 @@
       ["Pages served", fmtInt(counters.pagesServed)],
       ["Data served", distBytes(counters.bytesServed)],
       ["Page errors", fmtInt(counters.pageErrors)],
+      ["Local pages", fmtInt(counters.localPages)],
+      ["Archive-restored pages", fmtInt(counters.archiveRestoredPages)],
+      ["Source-online pages", fmtInt(counters.sourceOnlinePages)],
       ["Archive restores", fmtInt(counters.archiveRestores)],
       ["Archive misses", fmtInt(counters.archiveRestoreMisses)],
       ["Restore errors", fmtInt(counters.archiveRestoreErrors)],
+      ["Cache evictions", fmtInt(cache.evictionsTotal)],
+      ["Cache evicted", distBytes(cache.evictedBytesTotal)],
+      ["Cache free", typeof cache.freeBytes === "number" ? distBytes(cache.freeBytes) : "—"],
     ];
     while (distRefs.cards.firstChild) distRefs.cards.removeChild(distRefs.cards.firstChild);
     cards.forEach(function (kv) {
@@ -499,8 +513,10 @@
       }
       if (typeof dev.storageUsedBytes === "number") {
         lines.push("Storage: " + distBytes(dev.storageUsedBytes) +
-          (typeof dev.storageFreeBytes === "number" ? " used · " + distBytes(dev.storageFreeBytes) + " free" : " used"));
+          (typeof dev.storageFreeBytes === "number" ? " used · " + distBytes(dev.storageFreeBytes) + " free" : " used") +
+          (typeof dev.storageTotalBytes === "number" && dev.storageTotalBytes > 0 ? " · " + distBytes(dev.storageTotalBytes) + " total" : ""));
       }
+      if (dev.lastError) lines.push("Last error: " + dev.lastError);
       if (dev.clientVersion) lines.push("Client: " + dev.clientVersion);
       if (dev.updatedAt) lines.push("Last seen: " + dev.updatedAt);
       lines.forEach(function (line) {
@@ -523,7 +539,7 @@
     while (distRefs.active.firstChild) distRefs.active.removeChild(distRefs.active.firstChild);
     if (!active.length) {
       var trE = document.createElement("tr");
-      trE.innerHTML = '<td colspan="5" class="sd-empty">No page transfers in flight right now.</td>';
+      trE.innerHTML = '<td colspan="6" class="sd-empty">No page transfers in flight right now.</td>';
       distRefs.active.appendChild(trE);
     }
     active.forEach(function (a) {
@@ -533,6 +549,7 @@
         a.deviceName || a.deviceId || "Unknown device",
         String(a.mangaId ?? "-"),
         String((a.chapterIndex ?? "-") + " / " + (a.pageIndex ?? "-")),
+        distRouteLabel(a.route),
         distAgo(a.elapsedMs),
       ];
       cells.forEach(function (txt) {
@@ -546,7 +563,7 @@
     while (distRefs.recent.firstChild) distRefs.recent.removeChild(distRefs.recent.firstChild);
     if (!recent.length) {
       var trR = document.createElement("tr");
-      trR.innerHTML = '<td colspan="9" class="sd-empty">No activity recorded since the server started.</td>';
+      trR.innerHTML = '<td colspan="10" class="sd-empty">No activity recorded since the server started.</td>';
       distRefs.recent.appendChild(trR);
     }
     recent.forEach(function (e) {
@@ -561,6 +578,7 @@
         distFmtDevice(e),
         String(e.mangaId ?? "-"),
         String(chapterPage),
+        distRouteLabel(e.route),
         String(e.status || ""),
         e.kind === "page" ? distBytes(e.bytes) : "—",
         distAgo(e.durationMs),
@@ -569,8 +587,8 @@
       cells.forEach(function (txt, idx) {
         var td = document.createElement("td");
         td.textContent = txt;
-        if (idx === 5) td.className = distStatusClass(e.status);
-        if (idx === 6 || idx === 7) td.className = "sd-num";
+        if (idx === 6) td.className = distStatusClass(e.status);
+        if (idx === 7 || idx === 8) td.className = "sd-num";
         tr.appendChild(td);
       });
       distRefs.recent.appendChild(tr);

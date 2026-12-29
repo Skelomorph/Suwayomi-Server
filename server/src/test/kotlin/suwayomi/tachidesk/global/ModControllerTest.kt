@@ -57,6 +57,7 @@ class ModControllerTest {
                     config.routes.get("/api/v1/mod/devices", ModController::devices)
                     config.routes.post("/api/v1/mod/devices/{deviceId}/sync", ModController::syncDevice)
                     config.routes.post("/api/v1/mod/devices/{deviceId}/storage", ModController::storage)
+                    config.routes.post("/api/v1/mod/devices/{deviceId}/rename", ModController::renameDevice)
                     config.routes.delete("/api/v1/mod/devices/{deviceId}", ModController::deleteDevice)
                 }.start("127.0.0.1", 0)
     }
@@ -227,9 +228,140 @@ class ModControllerTest {
         assertTrue(body.contains("\"ok\":true"))
         assertTrue(body.contains("\"retryScheduled\":false"))
 
-        val stateFile = File(dataRoot, "mod-state.json")
+        val stateFile = File(dataRoot, "mod-state/user-1.json")
         assertTrue(stateFile.exists())
         assertTrue(stateFile.readText().contains("\"message\":\"boom\""))
+        assertFalse(File(dataRoot, "mod-state.json").exists())
+    }
+
+    @Test
+    fun `legacy mod-state migrates to per-user state file`() {
+        val legacy = File(dataRoot, "mod-state.json")
+        legacy.writeText(
+            """{"users":{"1":{"devices":{"old-1":{"deviceId":"old-1","name":"Old Device","downloadedChapterIds":[5],"failedChapterIds":[],"updatedAt":"2026-12-29T00:00:00Z"}},"reports":[],"revision":1}}}""",
+        )
+        val (code, body) = get("/api/v1/mod/devices")
+        assertEquals(200, code)
+        assertTrue(body.contains("\"deviceId\":\"old-1\""))
+        assertTrue(File(dataRoot, "mod-state/user-1.json").exists())
+    }
+
+    @Test
+    fun `rate limit returns 429 with Retry-After`() {
+        var limitedCode = 0
+        var retryAfter = ""
+        var limitedBody = ""
+        for (i in 1..31) {
+            val request =
+                Request
+                    .Builder()
+                    .url("http://127.0.0.1:${app.port()}/api/v1/mod/devices/rate-phone/sync")
+                    .post("""{"name":"Rate","downloadedChapterIds":[$i]}""".toRequestBody(json))
+                    .build()
+            client.newCall(request).execute().use { resp ->
+                if (resp.code == 429) {
+                    limitedCode = resp.code
+                    retryAfter = resp.header("Retry-After") ?: ""
+                    limitedBody = resp.body.string()
+                }
+            }
+        }
+        assertEquals(429, limitedCode)
+        assertEquals("60", retryAfter)
+        assertTrue(limitedBody.contains("rate limited"))
+    }
+
+    @Test
+    fun `keep rule revision wins over clock skew`() {
+        post(
+            "/api/v1/mod/devices/clock-a/sync",
+            """{"name":"A","keepRules":[{"mangaId":42,"rule":"allUnread","keepUnreadCount":3,"updatedAt":9999999999999,"revision":1}]}""",
+        )
+        val (code, body) =
+            post(
+                "/api/v1/mod/devices/clock-b/sync",
+                """{"name":"B","keepRules":[{"mangaId":42,"rule":"all","keepUnreadCount":3,"updatedAt":1000,"revision":2}]}""",
+            )
+        assertEquals(200, code)
+        assertTrue(body.contains("\"mangaId\":42"))
+        assertTrue(body.contains("\"rule\":\"all\""))
+        assertTrue(body.contains("\"revision\":2"))
+    }
+
+    @Test
+    fun `rename device updates name and revision`() {
+        post("/api/v1/mod/devices/phone-1/sync", """{"name":"Phone","downloadedChapterIds":[1]}""")
+        val (code, body) = post("/api/v1/mod/devices/phone-1/rename", """{"name":"  Living Room Tablet  "}""")
+        assertEquals(200, code)
+        assertTrue(body.contains("\"name\":\"Living Room Tablet\""))
+        assertTrue(body.contains("\"revision\":2"))
+        val (badCode, badBody) = post("/api/v1/mod/devices/phone-1/rename", """{"name":"   "}""")
+        assertEquals(400, badCode)
+        assertTrue(badBody.contains("name required"))
+    }
+
+    @Test
+    fun `route classification counters and active transfer route are exposed`() {
+        val transferId =
+            ModDistribution.beginPage(
+                userId = 1,
+                deviceId = "phone-1",
+                deviceName = "Phone",
+                mangaId = 7,
+                chapterIndex = 3,
+                pageIndex = 1,
+            )
+        ModDistribution.setPageRoute(transferId, "source_online")
+        val (activeCode, activeBody) = get("/api/v1/mod/distribution")
+        assertEquals(200, activeCode)
+        assertTrue(activeBody.contains("\"route\":\"source_online\""))
+        ModDistribution.finishPage(transferId, 100, 5, ok = true, route = "source_online")
+        ModDistribution.recordPageServed(
+            userId = 1,
+            deviceId = "phone-1",
+            deviceName = "Phone",
+            mangaId = 7,
+            chapterIndex = 3,
+            pageIndex = 2,
+            bytes = 200,
+            durationMs = 4,
+            ok = true,
+            route = "archive_restored",
+        )
+        ModDistribution.recordPageServed(
+            userId = 1,
+            deviceId = "phone-1",
+            deviceName = "Phone",
+            mangaId = 7,
+            chapterIndex = 3,
+            pageIndex = 3,
+            bytes = 50,
+            durationMs = 1,
+            ok = true,
+            route = "local",
+        )
+        val (code, body) = get("/api/v1/mod/distribution")
+        assertEquals(200, code)
+        assertTrue(body.contains("\"sourceOnlinePages\":1"))
+        assertTrue(body.contains("\"archiveRestoredPages\":1"))
+        assertTrue(body.contains("\"localPages\":"))
+    }
+
+    @Test
+    fun `keep rule tombstone revision beats newer clock timestamp`() {
+        post(
+            "/api/v1/mod/devices/tomb-a/sync",
+            """{"name":"A","keepRules":[{"mangaId":9,"rule":"all","keepUnreadCount":3,"updatedAt":100,"revision":1}]}""",
+        )
+        val (code, body) =
+            post(
+                "/api/v1/mod/devices/tomb-b/sync",
+                """{"name":"B","keepRules":[{"mangaId":9,"rule":"off","keepUnreadCount":3,"updatedAt":1,"revision":2}]}""",
+            )
+        assertEquals(200, code)
+        assertTrue(body.contains("\"mangaId\":9"))
+        assertTrue(body.contains("\"rule\":\"off\""))
+        assertTrue(body.contains("\"revision\":2"))
     }
 
     @Test
@@ -237,6 +369,7 @@ class ModControllerTest {
         val (code, body) = post("/api/v1/mod/devices/phone-1/sync", "{not json")
         assertEquals(400, code)
         assertTrue(body.contains("\"ok\":false"))
+        assertFalse(File(dataRoot, "mod-state/user-1.json").exists())
         assertFalse(File(dataRoot, "mod-state.json").exists())
     }
 }

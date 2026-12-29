@@ -32,6 +32,7 @@ object GlobalAPI {
                 get("", ModController::devices)
                 post("{deviceId}/sync", ModController::syncDevice)
                 post("{deviceId}/storage", ModController::storage)
+                post("{deviceId}/rename", ModController::renameDevice)
                 delete("{deviceId}", ModController::deleteDevice)
             }
         }

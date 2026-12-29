@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Shared helpers for Suwayomi opaque encrypted archive packs.
 
-Layout on Y: /var/lib/suwayomi-archive:
+Layout on Y: /mnt/medserver/Ventoy/Software Configs/AI/Suwayomi-Archive:
   <source-hash>/p0001.dat, p0002.dat, ...   (opaque HMAC-derived dir, <=512 MiB packs)
 
 Each pack is a sequence of independent records:
@@ -27,16 +27,17 @@ from datetime import datetime, timedelta
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-API = os.environ.get("SUWAYOMI_API", "http://127.0.0.1:4567")
+API = os.environ.get("SUWAYOMI_API", "http://192.168.0.15:4567")
 DOWNLOADS = os.environ.get("SUWAYOMI_DOWNLOADS", "/opt/suwayomi/data/downloads/mangas")
 ENVFILE = os.environ.get("SUWAYOMI_ENV", "/opt/suwayomi/purge.env")
 ARCHIVE_ROOT = os.environ.get(
     "SUWAYOMI_ARCHIVE_ROOT",
-    "/var/lib/suwayomi-archive",
+    "/mnt/medserver/Ventoy/Software Configs/AI/Suwayomi-Archive",
 )
 KEY_FILE = os.environ.get("SUWAYOMI_ARCHIVE_KEY", "/opt/suwayomi/archive.key")
 INDEX_FILE = os.environ.get("SUWAYOMI_ARCHIVE_INDEX", "/opt/suwayomi/archive-index.json")
 RESTORED_FILE = os.environ.get("SUWAYOMI_ARCHIVE_RESTORED", "/opt/suwayomi/archive-restored.json")
+METRICS_FILE = os.environ.get("SUWAYOMI_ARCHIVE_METRICS", "/opt/suwayomi/data/archive-metrics.json")
 STATS_FILE = os.environ.get("SUWAYOMI_ARCHIVE_STATS", "/opt/suwayomi/archive-stats.json")
 STATE_LOCK = os.environ.get("SUWAYOMI_ARCHIVE_STATE_LOCK", "/opt/suwayomi/archive-state.lock")
 PACK_MAX_BYTES = int(os.environ.get("SUWAYOMI_ARCHIVE_PACK_MAX", str(512 * 1024 * 1024)))
@@ -112,6 +113,20 @@ def update_restored(mutator):
         mutator(restored)
         save_json_atomic(RESTORED_FILE, restored)
         return restored
+
+
+def update_archive_metrics(mutator):
+    """Atomically update host-side archive cache metrics exposed by the server distribution view."""
+    with state_lock():
+        metrics = load_json(METRICS_FILE, {})
+        if not isinstance(metrics, dict):
+            metrics = {}
+        for key in ("evictionsTotal", "evictedChaptersTotal", "evictedBytesTotal", "restoresTotal"):
+            metrics[key] = int(metrics.get(key, 0) or 0)
+        mutator(metrics)
+        metrics["updatedAt"] = int(time.time())
+        save_json_atomic(METRICS_FILE, metrics, mode=0o644)
+        return metrics
 
 
 def ensure_download_dirs(dest, uid=1000, gid=1000):
@@ -211,9 +226,22 @@ def ensure_restore_headroom(
                 d.pop(rel, None)
 
         update_restored(_drop)
+        free_now = _free_bytes(dest)
+
+        def _metrics(m):
+            m["evictionsTotal"] = int(m.get("evictionsTotal", 0)) + 1
+            m["evictedChaptersTotal"] = int(m.get("evictedChaptersTotal", 0)) + len(removed)
+            m["evictedBytesTotal"] = int(m.get("evictedBytesTotal", 0)) + freed
+            m["lastEvictionAt"] = int(time.time())
+            m["lastEvictedCount"] = len(removed)
+            m["lastEvictedBytes"] = freed
+            m["freeBytes"] = free_now
+            m["reserveBytes"] = reserve
+
+        update_archive_metrics(_metrics)
         log(
             "restore cache evicted %d restored chapter(s) (%.1f MiB) for headroom; free=%.1f MiB"
-            % (len(removed), freed / 1048576.0, _free_bytes(dest) / 1048576.0)
+            % (len(removed), freed / 1048576.0, free_now / 1048576.0)
         )
     return _free_bytes(dest)
 

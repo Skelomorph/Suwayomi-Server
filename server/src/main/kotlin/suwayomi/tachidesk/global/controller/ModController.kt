@@ -37,7 +37,7 @@ import java.time.Instant
  *  - GET  /api/v1/mod/distribution: outbound page/archive activity for this user; ?view=html renders a page.
  */
 object ModController {
-    const val MOD_VERSION = "1.0.0-mod.2.1"
+    const val MOD_VERSION = "1.0.0-mod.3.0"
     const val MOD_API_VERSION = 2
     val MOD_CAPABILITIES =
         listOf(
@@ -45,10 +45,14 @@ object ModController {
             "reports",
             "storage",
             "keepRules",
+            "keepRuleRevisions",
             "heartbeat",
             "deltaSync",
             "deviceProgress",
             "distribution",
+            "routeClassification",
+            "archiveMetrics",
+            "deviceRename",
         )
     private const val ONLINE_WINDOW_SECONDS = 300L
     private val logger = KotlinLogging.logger {}
@@ -91,6 +95,8 @@ object ModController {
         val rule: String = "off",
         val keepUnreadCount: Int = 3,
         val updatedAt: Long = 0,
+        // Lamport-style client revision; newer revisions win even if device clocks differ.
+        val revision: Long = 0,
     )
 
     data class ModDeviceSyncRequest(
@@ -111,6 +117,7 @@ object ModController {
         val currentChapterId: Int? = null,
         val currentChapterName: String? = null,
         val currentProgress: Double? = null,
+        val lastError: String? = null,
     )
 
     data class ModStorageRequest(
@@ -119,6 +126,10 @@ object ModController {
         val totalBytes: Long = 0,
         val freeBytes: Long = 0,
         val chapterCount: Int = 0,
+    )
+
+    data class ModRenameRequest(
+        val name: String = "",
     )
 
     data class ModDeviceState(
@@ -139,6 +150,7 @@ object ModController {
         val currentChapterId: Int? = null,
         val currentChapterName: String? = null,
         val currentProgress: Double? = null,
+        val lastError: String? = null,
         val revision: Long = 0,
         val online: Boolean = false,
     )
@@ -163,39 +175,74 @@ object ModController {
         val serverTime: String = "",
     )
 
-    private fun stateFile(): File = File(Injekt.get<ApplicationDirs>().dataRoot, "mod-state.json")
+    private val syncRateWindows = mutableMapOf<String, ArrayDeque<Long>>()
+    private const val SYNC_RATE_LIMIT = 30
+    private const val SYNC_RATE_WINDOW_MS = 60_000L
 
-    private fun loadState(): ModState =
-        synchronized(stateLock) {
-            try {
-                val file = stateFile()
-                if (file.exists()) {
-                    mapper.readValue<ModState>(file.readText())
-                } else {
-                    ModState()
-                }
-            } catch (e: Exception) {
-                logger.warn(e) { "Mod: failed to read mod-state.json; starting fresh" }
-                ModState()
-            }
+    private fun dataRoot(): File = File(Injekt.get<ApplicationDirs>().dataRoot)
+
+    private fun legacyStateFile(): File = File(dataRoot(), "mod-state.json")
+
+    private fun userStateFile(userId: Int): File = File(File(dataRoot(), "mod-state"), "user-$userId.json")
+
+    private fun loadLegacyState(): ModState {
+        try {
+            val file = legacyStateFile()
+            if (file.exists()) return mapper.readValue<ModState>(file.readText())
+        } catch (e: Exception) {
+            logger.warn(e) { "Mod: failed to read legacy mod-state.json" }
         }
+        return ModState()
+    }
 
-    private fun saveState(state: ModState) {
-        synchronized(stateLock) {
-            try {
-                val file = stateFile()
-                file.parentFile?.mkdirs()
-                val tmp = File(file.parentFile, "mod-state.json.tmp")
-                tmp.writeText(mapper.writeValueAsString(state))
-                if (!tmp.renameTo(file)) {
-                    file.writeText(tmp.readText())
-                    tmp.delete()
-                }
-            } catch (e: Exception) {
-                logger.warn(e) { "Mod: failed to save mod-state.json" }
+    private fun writeUserState(userId: Int, user: ModUserState) {
+        try {
+            val file = userStateFile(userId)
+            file.parentFile?.mkdirs()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(mapper.writeValueAsString(user))
+            if (!tmp.renameTo(file)) {
+                file.writeText(tmp.readText())
+                tmp.delete()
             }
+        } catch (e: Exception) {
+            logger.warn(e) { "Mod: failed to save user state $userId" }
         }
     }
+
+    private fun loadUserState(userId: Int): ModUserState =
+        synchronized(stateLock) {
+            val file = userStateFile(userId)
+            if (file.exists()) {
+                try {
+                    return@synchronized mapper.readValue<ModUserState>(file.readText())
+                } catch (e: Exception) {
+                    logger.warn(e) { "Mod: failed to read user state $userId; starting fresh" }
+                    return@synchronized ModUserState()
+                }
+            }
+            // One-way migration from the legacy all-users mod-state.json.
+            val legacy = loadLegacyState().users[userId.toString()] ?: return@synchronized ModUserState()
+            writeUserState(userId, legacy)
+            legacy
+        }
+
+    private fun syncRateLimited(
+        uid: Int,
+        deviceId: String,
+    ): Boolean =
+        synchronized(syncRateWindows) {
+            val now = System.currentTimeMillis()
+            val key = "$uid:$deviceId"
+            val window = syncRateWindows.getOrPut(key) { ArrayDeque() }
+            while (window.isNotEmpty() && now - window.first() > SYNC_RATE_WINDOW_MS) window.removeFirst()
+            if (window.size >= SYNC_RATE_LIMIT) {
+                true
+            } else {
+                window.addLast(now)
+                false
+            }
+        }
 
     private fun userId(ctx: Context): Int =
         ctx.getAttribute(Attribute.TachideskUser).let { user ->
@@ -219,13 +266,10 @@ object ModController {
         transform: (ModUserState) -> ModUserState,
     ): ModUserState =
         synchronized(stateLock) {
-            val state = loadState()
-            val current = state.users[userId.toString()] ?: ModUserState()
+            val current = loadUserState(userId)
             val transformed = transform(current)
             val next = transformed.copy(devices = trimDevices(transformed.devices))
-            val users = state.users.toMutableMap()
-            users[userId.toString()] = next
-            saveState(state.copy(users = users))
+            writeUserState(userId, next)
             next
         }
 
@@ -242,27 +286,48 @@ object ModController {
                     rule = it.rule,
                     keepUnreadCount = it.keepUnreadCount.coerceIn(1, 1000),
                     updatedAt = it.updatedAt.coerceAtLeast(0),
+                    revision = it.revision.coerceAtLeast(0),
                 )
             }
             .groupBy { it.mangaId }
-            .mapNotNull { (_, copies) -> copies.maxByOrNull { it.updatedAt } }
+            .mapNotNull { (_, copies) ->
+                copies.maxWithOrNull(compareBy<ModKeepRule> { it.revision }.thenBy { it.updatedAt })
+            }
             .sortedBy { it.mangaId }
             .take(5000)
+
+    private fun isNewerKeepRule(
+        candidate: ModKeepRule,
+        current: ModKeepRule,
+    ): Boolean {
+        if (candidate.revision != current.revision && (candidate.revision > 0 || current.revision > 0)) {
+            return candidate.revision > current.revision
+        }
+        if (candidate.updatedAt != current.updatedAt) return candidate.updatedAt > current.updatedAt
+        return candidate.rule != "off" && current.rule == "off"
+    }
 
     private fun mergeKeepRules(devices: Collection<ModDeviceState>): List<ModKeepRule> {
         val best = mutableMapOf<Int, ModKeepRule>()
         for (device in devices) {
             for (candidate in device.keepRules) {
                 val current = best[candidate.mangaId]
-                if (current == null ||
-                    candidate.updatedAt > current.updatedAt ||
-                    (candidate.updatedAt == current.updatedAt && candidate.rule != "off" && current.rule == "off")
-                ) {
+                if (current == null || isNewerKeepRule(candidate, current)) {
                     best[candidate.mangaId] = candidate
                 }
             }
         }
         return best.values.sortedBy { it.mangaId }
+    }
+
+    private fun readArchiveMetrics(): Map<String, Any?> {
+        val file = File(dataRoot(), "archive-metrics.json")
+        if (!file.exists()) return emptyMap()
+        return try {
+            mapper.readValue<Map<String, Any?>>(file.readText())
+        } catch (_: Exception) {
+            emptyMap()
+        }
     }
 
     private fun isOnline(updatedAt: String): Boolean =
@@ -327,6 +392,11 @@ object ModController {
     fun syncDevice(ctx: Context) {
         val uid = userId(ctx)
         val deviceId = ctx.pathParam("deviceId").take(128)
+        if (syncRateLimited(uid, deviceId)) {
+            ctx.header("Retry-After", "60")
+            ctx.status(HttpStatus.TOO_MANY_REQUESTS).json(mapOf("ok" to false, "error" to "rate limited", "retryAfterSeconds" to 60))
+            return
+        }
         val req =
             try {
                 ctx.jsonMapper().fromJsonString<ModDeviceSyncRequest>(ctx.body())
@@ -371,6 +441,7 @@ object ModController {
                         currentChapterId = req.currentChapterId ?: prev?.currentChapterId,
                         currentChapterName = req.currentChapterName?.take(200) ?: prev?.currentChapterName,
                         currentProgress = sanitizeProgress(req.currentProgress) ?: prev?.currentProgress,
+                        lastError = req.lastError?.trim()?.take(300) ?: if (failed.isEmpty()) null else prev?.lastError,
                         revision = prev?.revision ?: 0,
                     )
                 val comparablePrev = prev?.copy(updatedAt = "", online = false, revision = 0)
@@ -380,6 +451,33 @@ object ModController {
                 current.copy(
                     devices = current.devices + (deviceId to nextDevice),
                     revision = if (changed) current.revision + 1 else current.revision,
+                )
+            }
+        ctx.json(devicesResponse(user))
+    }
+
+    fun renameDevice(ctx: Context) {
+        val uid = userId(ctx)
+        val deviceId = ctx.pathParam("deviceId").take(128)
+        val req =
+            try {
+                ctx.jsonMapper().fromJsonString<ModRenameRequest>(ctx.body())
+            } catch (_: Exception) {
+                ctx.status(HttpStatus.BAD_REQUEST).json(mapOf("ok" to false, "error" to "invalid json"))
+                return
+            }
+        val name = req.name.trim().take(100)
+        if (name.isEmpty()) {
+            ctx.status(HttpStatus.BAD_REQUEST).json(mapOf("ok" to false, "error" to "name required"))
+            return
+        }
+        val user =
+            updateUser(uid) { current ->
+                val prev = current.devices[deviceId] ?: return@updateUser current
+                if (prev.name == name) return@updateUser current
+                current.copy(
+                    devices = current.devices + (deviceId to prev.copy(name = name, updatedAt = Instant.now().toString(), revision = prev.revision + 1)),
+                    revision = current.revision + 1,
                 )
             }
         ctx.json(devicesResponse(user))
@@ -401,12 +499,13 @@ object ModController {
 
     fun distribution(ctx: Context) {
         val uid = userId(ctx)
-        val userState = loadState().users[uid.toString()] ?: ModUserState()
+        val userState = loadUserState(uid)
         val snapshot =
             linkedMapOf<String, Any?>(
                 "serverMod" to ModServerInfo(),
                 "distribution" to ModDistribution.snapshot(uid),
                 "devices" to devicesResponse(userState).devices,
+                "archiveCache" to readArchiveMetrics(),
             )
         if (ctx.queryParam("view") == "html") {
             val embedded = mapper.writeValueAsString(snapshot).replace("</", "<\\/")
@@ -427,32 +526,60 @@ object ModController {
         <title>Suwayomi Mod Distribution</title>
         <style>
           body{font-family:system-ui,Segoe UI,Roboto,sans-serif;background:#12141a;color:#e7e9ee;margin:0;padding:20px}
-          h1{font-size:20px;margin:0 0 4px} .muted{color:#9aa0ad;font-size:13px}
+          h1{font-size:20px;margin:0 0 4px} h2{font-size:15px;margin:22px 0 8px;color:#c9cedb} .muted{color:#9aa0ad;font-size:13px}
           .cards{display:flex;gap:12px;flex-wrap:wrap;margin:18px 0}
           .card{background:#1c202a;border:1px solid #2b3140;border-radius:10px;padding:12px 16px;min-width:140px}
           .card b{display:block;font-size:22px;margin-top:4px}
+          .devices{display:flex;gap:12px;flex-wrap:wrap}
+          .device{background:#1c202a;border:1px solid #2b3140;border-radius:10px;padding:12px 14px;min-width:240px}
+          .device b{display:block;margin-bottom:6px} .device div{font-size:13px;color:#c9cedb;line-height:1.5}
+          .chip{font-size:11px;border-radius:999px;padding:2px 8px;margin-left:6px}
+          .chip.on{background:#1f4d2b;color:#8be28b}.chip.off{background:#4d1f1f;color:#ff8b8b}
           table{width:100%;border-collapse:collapse;font-size:13px;background:#1c202a;border-radius:10px;overflow:hidden}
           th,td{padding:8px 10px;border-bottom:1px solid #2b3140;text-align:left;white-space:nowrap}
           th{color:#9aa0ad;font-weight:600;background:#171a22}
-          .bad{color:#ff8b8b}.ok{color:#8be28b}
+          .bad{color:#ff8b8b}.ok{color:#8be28b}.warn{color:#ffd166}
         </style>
         </head>
         <body>
           <h1>Suwayomi Mod Distribution</h1>
           <div class="muted" id="meta">Loading...</div>
           <div class="cards" id="cards"></div>
-          <table><thead><tr><th>Time</th><th>Kind</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Status</th><th>Bytes</th><th>Ms</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table>
+          <h2>Devices</h2>
+          <div class="devices" id="devices"></div>
+          <h2>Active page transfers</h2>
+          <table><thead><tr><th>Started</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Route</th><th>Elapsed</th></tr></thead><tbody id="active"></tbody></table>
+          <h2>Recent sends &amp; archive activity</h2>
+          <table><thead><tr><th>Time</th><th>Kind</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Route</th><th>Status</th><th>Bytes</th><th>Ms</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table>
           <script>
             let data = $initialJson;
             const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+            const fmtBytes = (n) => { n = Number(n) || 0; const u = ['B','KiB','MiB','GiB','TiB']; let i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i ? 1 : 0) + ' ' + u[i]; };
+            const deviceName = (e) => e.deviceName || e.deviceId || (e.kind === 'archive_restore' ? 'Server queue' : 'Unknown device');
+            const routeLabel = (r) => ({local:'Local', archive_restored:'Archive restored', source_online:'Source online'}[r] || (r || '—'));
             function render() {
-              const d = data.distribution || {}; const c = d.counters || {};
+              const d = data.distribution || {}; const c = d.counters || {}; const cache = data.archiveCache || {};
               document.getElementById('meta').textContent = 'Server mod ' + (data.serverMod?.version || '?') + ' · API ' + (data.serverMod?.apiVersion || '?') + ' · server ' + (data.serverMod?.serverVersion || '?') + ' · updated ' + (d.serverTime || '');
               document.getElementById('cards').innerHTML = [
-                ['Pages served', c.pagesServed], ['Bytes served', c.bytesServed], ['Page errors', c.pageErrors],
-                ['Archive restores', c.archiveRestores], ['Restore errors', c.archiveRestoreErrors], ['Restore misses', c.archiveRestoreMisses]
+                ['Pages served', c.pagesServed], ['Data served', fmtBytes(c.bytesServed)], ['Page errors', c.pageErrors],
+                ['Local pages', c.localPages], ['Archive-restored pages', c.archiveRestoredPages], ['Source-online pages', c.sourceOnlinePages],
+                ['Archive restores', c.archiveRestores], ['Restore misses', c.archiveRestoreMisses], ['Restore errors', c.archiveRestoreErrors],
+                ['Cache evictions', cache.evictionsTotal], ['Cache evicted', fmtBytes(cache.evictedBytesTotal)], ['Cache free', cache.freeBytes != null ? fmtBytes(cache.freeBytes) : '—']
               ].map(([k,v]) => '<div class="card"><span class="muted">'+esc(k)+'</span><b>'+esc(v ?? 0)+'</b></div>').join('');
-              document.getElementById('rows').innerHTML = (d.recent || []).slice().reverse().map(e => '<tr><td>'+esc(e.at)+'</td><td>'+esc(e.kind)+'</td><td>'+esc(e.deviceName || e.deviceId || '-')+'</td><td>'+esc(e.mangaId ?? '-')+'</td><td>'+esc((e.chapterIndex ?? '-') + ' / ' + (e.pageIndex ?? '-'))+'</td><td class="'+(e.status === 'served' || e.status === 'restored' ? 'ok' : 'bad')+'">'+esc(e.status)+'</td><td>'+esc(e.bytes ?? 0)+'</td><td>'+esc(e.durationMs ?? 0)+'</td><td>'+esc(e.detail || '')+'</td></tr>').join('') || '<tr><td colspan="9" class="muted">No activity yet</td></tr>';
+              const devices = data.devices || [];
+              document.getElementById('devices').innerHTML = devices.length ? devices.map(dev => {
+                const lines = [
+                  'Downloaded ' + (dev.downloadedChapterIds || []).length + ' · Queued ' + (dev.queuedChapterIds || []).length + ' · Downloading ' + (dev.downloadingChapterIds || []).length + ' · Failed ' + (dev.failedChapterIds || []).length,
+                  dev.currentChapterName ? 'Current: ' + dev.currentChapterName + (typeof dev.currentProgress === 'number' ? ' (' + Math.round(dev.currentProgress * 100) + '%)' : '') : null,
+                  typeof dev.storageUsedBytes === 'number' ? 'Storage: ' + fmtBytes(dev.storageUsedBytes) + (typeof dev.storageFreeBytes === 'number' ? ' used · ' + fmtBytes(dev.storageFreeBytes) + ' free' : ' used') : null,
+                  dev.clientVersion ? 'Client: ' + dev.clientVersion : null,
+                  dev.updatedAt ? 'Last seen: ' + dev.updatedAt : null
+                ].filter(Boolean).map(esc).join('<br>');
+                return '<div class="device"><b>' + esc(dev.name || 'Device') + '<span class="chip ' + (dev.online === true ? 'on' : 'off') + '">' + (dev.online === true ? 'Online' : 'Offline') + '</span></b><div>' + lines + '</div></div>';
+              }).join('') : '<div class="muted">No devices have synced their state yet.</div>';
+              const active = d.active || [];
+              document.getElementById('active').innerHTML = active.map(a => '<tr><td>'+esc(a.startedAt)+'</td><td>'+esc(deviceName(a))+'</td><td>'+esc(a.mangaId ?? '-')+'</td><td>'+esc((a.chapterIndex ?? '-') + ' / ' + (a.pageIndex ?? '-'))+'</td><td>'+esc(routeLabel(a.route))+'</td><td>'+esc(a.elapsedMs ?? 0)+' ms</td></tr>').join('') || '<tr><td colspan="6" class="muted">No page transfers in flight right now.</td></tr>';
+              document.getElementById('rows').innerHTML = (d.recent || []).slice().reverse().map(e => '<tr><td>'+esc(e.at)+'</td><td>'+esc(e.kind === 'page' ? 'Page send' : 'Archive restore')+'</td><td>'+esc(deviceName(e))+'</td><td>'+esc(e.mangaId ?? '-')+'</td><td>'+esc(e.chapterId ?? ((e.chapterIndex ?? '-') + ' / ' + (e.pageIndex ?? '-')))+'</td><td>'+esc(routeLabel(e.route))+'</td><td class="'+(e.status === 'served' || e.status === 'restored' ? 'ok' : (e.status === 'not_archived' ? 'warn' : 'bad'))+'">'+esc(e.status)+'</td><td>'+esc(e.kind === 'page' ? fmtBytes(e.bytes) : '—')+'</td><td>'+esc(e.durationMs ?? 0)+'</td><td>'+esc(e.detail || '')+'</td></tr>').join('') || '<tr><td colspan="10" class="muted">No activity yet</td></tr>';
             }
             async function refresh() {
               try {
@@ -502,6 +629,7 @@ object ModController {
                         currentChapterId = prev?.currentChapterId,
                         currentChapterName = prev?.currentChapterName,
                         currentProgress = prev?.currentProgress,
+                        lastError = prev?.lastError,
                         revision = prev?.revision ?: 0,
                     )
                 changed = prev == null ||
@@ -518,8 +646,7 @@ object ModController {
 
     fun devices(ctx: Context) {
         val uid = userId(ctx)
-        val state = loadState()
-        val user = state.users[uid.toString()] ?: ModUserState()
+        val user = loadUserState(uid)
         ctx.json(devicesResponse(user))
     }
 }

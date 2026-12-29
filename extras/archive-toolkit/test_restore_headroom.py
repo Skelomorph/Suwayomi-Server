@@ -20,6 +20,7 @@ class RestoreHeadroomTest(unittest.TestCase):
         self.restored = os.path.join(self.root, "restored.json")
         os.environ["SUWAYOMI_DOWNLOADS"] = self.downloads
         os.environ["SUWAYOMI_ARCHIVE_RESTORED"] = self.restored
+        os.environ["SUWAYOMI_ARCHIVE_METRICS"] = os.path.join(self.root, "archive-metrics.json")
         os.environ["SUWAYOMI_ARCHIVE_STATE_LOCK"] = os.path.join(self.root, "state.lock")
         import archive_common as ac
 
@@ -59,6 +60,19 @@ class RestoreHeadroomTest(unittest.TestCase):
         self.assertTrue(os.path.exists(fresh))
         self.assertEqual(list(left.keys()), ["manga/fresh.cbz"])
         self.assertGreater(result_free, 0)
+        with open(os.path.join(self.root, "archive-metrics.json"), "r", encoding="utf-8") as f:
+            metrics = json.load(f)
+        self.assertEqual(metrics["evictionsTotal"], 1)
+        self.assertEqual(metrics["evictedChaptersTotal"], 1)
+        self.assertGreater(metrics["evictedBytesTotal"], 0)
+
+    def test_archive_metrics_restore_counter(self):
+        self.ac.update_archive_metrics(lambda m: m.update({"restoresTotal": int(m.get("restoresTotal", 0)) + 1}))
+        self.ac.update_archive_metrics(lambda m: m.update({"restoresTotal": int(m.get("restoresTotal", 0)) + 1}))
+        with open(os.path.join(self.root, "archive-metrics.json"), "r", encoding="utf-8") as f:
+            metrics = json.load(f)
+        self.assertEqual(metrics["restoresTotal"], 2)
+        self.assertIn("updatedAt", metrics)
 
     def test_skips_downloading_or_excluded_file(self):
         now = time.time()

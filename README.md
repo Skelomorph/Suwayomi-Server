@@ -52,8 +52,8 @@ Inherited Suwayomi-Server features include Mihon/Tachiyomi extension support, so
 
 | Tracking | Value |
 | --- | --- |
-| Fork release | `v1.0.0-mod.2.1` |
-| Docker image | `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.2.1` (`:latest`) |
+| Fork release | `v1.0.0-mod.3.0` |
+| Docker image | `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.3.0` (`:latest`) |
 | Upstream baseline | `Suwayomi/Suwayomi-Server` `master` @ `c10e0a66` (preview `v2.4.2539`, 2026-12-22) |
 | Fork docs updated | 2026-12-29 |
 | Changelog | [CHANGELOG-mod.md](CHANGELOG-mod.md) |
@@ -64,13 +64,16 @@ Inherited Suwayomi-Server features include Mihon/Tachiyomi extension support, so
   - `POST /api/v1/mod/report` — record a client failure report (`deviceId`, `mangaId`, `chapterId`, `kind`, `message`, `retry`) and optionally trigger a server-side retry by re-enqueueing the chapter through `DownloadManager`.
   - `POST /api/v1/mod/devices/{deviceId}/sync` — report a device's downloaded/failed/queued/downloading chapter IDs, current chapter progress, storage usage/free, client version, state hash and per-series keep rules (`keepRules`); returns known devices, `serverMod` compatibility, merged downloaded/failed/keep-rule state, `userRevision`. Nullable lists + `stateHash` support heartbeat-only syncs; old clients send full lists unchanged.
   - `POST /api/v1/mod/devices/{deviceId}/storage` — report per-device storage usage.
-  - `DELETE /api/v1/mod/devices/{deviceId}` — remove a stale device record.
+  - `POST /api/v1/mod/devices/{deviceId}/rename` - rename a device record (`{"name":"New name"}`); returns the updated device list.
+  - - `DELETE /api/v1/mod/devices/{deviceId}` — remove a stale device record.
   - `GET /api/v1/mod/devices` — list known devices (online/revision/progress/storage) and merged chapter/keep-rule state for the authenticated user.
   - `GET /api/v1/mod/distribution` — JSON activity snapshot; `?view=html` renders the auto-refreshing **Suwayomi Mod Distribution** page showing pages/bytes sent, errors, archive restores and recent per-device transfers.
-  - State is stored per user in `mod-state.json` in the server data directory; endpoints reuse the server's existing authentication (UI login bearer / simple login cookie / basic auth).
+  - State is stored per user in `mod-state/user-<id>.json` in the server data directory (one-way migration from legacy `mod-state.json`; atomic writes); endpoints reuse the server's existing authentication (UI login bearer / simple login cookie / basic auth). Device sync is rate limited to 30 requests per 60 seconds per device and returns HTTP 429 with `Retry-After: 60`.
+- **Distribution route + archive metrics**: page events/active transfers/counters carry `route` (`local` / `archive_restored` / `source_online`); `GET /api/v1/mod/distribution` includes `archiveCache` metrics written by the optional archive service (`SUWAYOMI_ARCHIVE_METRICS`), plus the user's `devices` and in-flight `active` transfers.
+- **Keep-rule revisions**: keep rules accept an optional Lamport-style `revision`; higher revisions win over timestamp/clock skew (including `off` tombstones), while legacy clients without revisions keep timestamp ordering.
 - **Compatibility handshake**: responses include `serverMod` (`version`, `serverVersion`, `apiVersion`, `capabilities`); clients show compatibility and gate optional features. Additive fields keep older clients working.
 - **Distribution attribution**: clients may send `X-Tsumiru-Device-Id` / `X-Tsumiru-Device-Name` headers on mod API and page requests; the distribution view uses them to attribute transfers without logging secrets.
-- **Optional archive toolkit** (`extras/archive-toolkit/`): sanitized archive service/throttle/WebUI widget scripts plus restore-cache headroom eviction (`ensure_restore_headroom`, 512 MiB reserve) and a headroom regression test. Host-only secrets/backups/guard wiring stay outside the repository; see `extras/archive-toolkit/README.md`.
+- **Optional archive toolkit** (`extras/archive-toolkit/`): sanitized archive service/throttle/WebUI widget scripts plus restore-cache headroom eviction (`ensure_restore_headroom`, 512 MiB reserve), archive restore/eviction metrics, the in-WebUI **Distribution** page (active transfers, devices, route labels, cache pressure), and regression tests. See `extras/archive-toolkit/README.md` for enabling the widget/sidebar link. Host-only secrets/backups/guard wiring stay outside the repository; see `extras/archive-toolkit/README.md`.
 - **Queue-visible chapter state** (`DownloadManager.isChapterPending`, `ChapterType.isDownloaded`): chapters queued/downloading on the server appear available so Tsumiru on-device downloads fetch pages immediately instead of timing out while waiting for the server queue.
 - **Queue-friendly source errors**: chapter page fetches that fail on the upstream source return HTTP 503 instead of 424, so clients keep chapters queued/resumable instead of marking them Failed.
 - **Comix UTF-8 WebView fix** (upstream PR #2623): `loadDataWithBaseURL` pages are served as UTF-8 with a BOM so extensions like Comix can read their signing key.
@@ -91,7 +94,7 @@ This builds the fat jar from source, installs it into the matching pinned offici
 ```bash
 # published image (built by GitHub Actions; use a pinned tag or latest):
 docker pull ghcr.io/skelomorph/suwayomi-server:latest
-# OR: docker pull ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.1
+# OR: docker pull ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.3.0
 docker run -d --name suwayomi-mod -p 4567:4567 \
   -v suwayomi-mod-data:/home/suwayomi/.local/share/Tachidesk \
   ghcr.io/skelomorph/suwayomi-server:latest

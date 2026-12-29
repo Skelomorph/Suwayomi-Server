@@ -24,6 +24,7 @@ import suwayomi.tachidesk.manga.impl.util.getChapterCachePath
 import suwayomi.tachidesk.manga.impl.util.source.GetSource.getSourceOrNull
 import suwayomi.tachidesk.manga.impl.util.storage.ImageResponse.getImageResponse
 import suwayomi.tachidesk.manga.impl.util.storage.ImageUtil
+import suwayomi.tachidesk.mod.ModDistribution
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import suwayomi.tachidesk.manga.model.table.PageTable
@@ -63,6 +64,7 @@ object Page {
         chapterIndex: Int? = null,
         index: Int,
         progressFlow: ((StateFlow<Int>) -> Unit)? = null,
+        onRoute: ((String) -> Unit)? = null,
     ): Pair<InputStream, String> {
         val mangaEntry = transaction { MangaTable.selectAll().where { MangaTable.id eq mangaId }.first() }
         val chapterEntry =
@@ -83,7 +85,9 @@ object Page {
 
         try {
             if (chapterEntry[ChapterTable.isDownloaded]) {
-                return ChapterDownloadHelper.getImage(mangaId, chapterId, index)
+                val localImage = ChapterDownloadHelper.getImage(mangaId, chapterId, index)
+                onRoute?.invoke(if (ModDistribution.wasArchiveRestored(chapterId)) "archive_restored" else "local")
+                return localImage
             }
         } catch (_: Exception) {
             // ignore and fetch again
@@ -112,11 +116,13 @@ object Page {
             // is of archive format
             if (LocalSource.pageCache.containsKey(chapterEntry[ChapterTable.url])) {
                 val pageStream = LocalSource.pageCache[chapterEntry[ChapterTable.url]]!![index]
+                onRoute?.invoke("local")
                 return pageStream() to (ImageUtil.findImageType { pageStream() }?.mime ?: "image/jpeg")
             }
 
             // is of directory format
             val imageFile = File(tachiyomiPage.imageUrl!!)
+            onRoute?.invoke("local")
             return imageFile.inputStream() to (ImageUtil.findImageType { imageFile.inputStream() }?.mime ?: "image/jpeg")
         }
 
@@ -137,6 +143,7 @@ object Page {
         val cacheSaveDir = getChapterCachePath(mangaId, chapterId)
 
         // Note: don't care about invalidating cache because OS cache is not permanent
+        onRoute?.invoke("source_online")
         return getImageResponse(cacheSaveDir, fileName) {
             source.getImage(tachiyomiPage)
         }
@@ -148,12 +155,14 @@ object Page {
         chapterIndex: Int,
         index: Int,
         format: String? = null,
+        onRoute: ((String) -> Unit)? = null,
     ): Pair<InputStream, String> {
         val (inputStream, mime) =
             getPageImage(
                 mangaId = mangaId,
                 chapterIndex = chapterIndex,
                 index = index,
+                onRoute = onRoute,
             )
         val conversions = userConfig.serveConversions.value(userId)
         val defaultConversion = conversions["default"]

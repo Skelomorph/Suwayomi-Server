@@ -109,6 +109,7 @@ object MangaController {
                         chapterIndex = chapterIndex,
                         pageIndex = index,
                     )
+                var pageRoute: String? = null
                 ctx.future {
                     future {
                         Page.getPageImageServe(
@@ -117,6 +118,10 @@ object MangaController {
                             chapterIndex = chapterIndex,
                             index = index,
                             format = format,
+                            onRoute = { route ->
+                                pageRoute = route
+                                ModDistribution.setPageRoute(transferId, route)
+                            },
                         )
                     }.thenApply {
                         val bytes = it.first.use { stream -> stream.readBytes() }
@@ -129,6 +134,7 @@ object MangaController {
                             bytes = bytes.size.toLong(),
                             durationMs = (System.nanoTime() - startedNs) / 1_000_000,
                             ok = true,
+                            route = pageRoute,
                         )
 
                         if (updateProgress == true) {
@@ -146,6 +152,7 @@ object MangaController {
                                 durationMs = (System.nanoTime() - startedNs) / 1_000_000,
                                 ok = false,
                                 error = error.message ?: error::class.java.simpleName,
+                                route = pageRoute,
                             )
                         }
                     }

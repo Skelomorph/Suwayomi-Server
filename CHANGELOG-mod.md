@@ -3,6 +3,19 @@
 Unofficial community mod of [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server).
 Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 
+## Server Mod 3 - `v1.0.0-mod.3.0` - 2026-12-29
+
+### New Features
+- **Transfer route classification**: page events, active transfers, and counters now expose `local`, `archive_restored`, and `source_online` routes (`localPages`, `archiveRestoredPages`, `sourceOnlinePages`, plus `route` on active/recent rows). Archive restores mark the chapter so local page serving reports `archive_restored`.
+- **Archive restore-cache metrics**: the optional archive service writes restore/eviction totals and free bytes to `SUWAYOMI_ARCHIVE_METRICS`; `/api/v1/mod/distribution` exposes them as `archiveCache` and the WebUI Distribution page shows cache evictions/evicted bytes/free space.
+- **Server state hardening**: per-user state files under `mod-state/user-<id>.json` with one-way migration from legacy `mod-state.json` and atomic writes; per-device sync rate limit (30/60s) returning HTTP 429 with `Retry-After: 60`; keep-rule **revision** (Lamport-style) merged ahead of timestamps so clock skew cannot flip rule order (including `off` tombstones). New capabilities: `keepRuleRevisions`, `routeClassification`, `archiveMetrics`, `deviceRename`.
+- **Device rename + last error**: `POST /api/v1/mod/devices/{deviceId}/rename` updates a device name/revision; sync payloads may include `lastError`, returned to clients and shown on device cards.
+- **Standalone distribution page refresh**: `?view=html` now renders devices, active transfers, route labels, archive cache metrics, and the 10-column recent activity table (same data as the in-WebUI overlay). Optional toolkit docs explain installing the WebUI widget/menu link and configuring metrics.
+
+### Tests
+- `ModControllerTest` 12/12 passed (per-user migration, rate limit/Retry-After, revision/tombstone clock-skew, rename, route counters).
+- `extras/archive-toolkit/test_restore_headroom.py` 3/3 passed on `nc-new` (headroom eviction + metrics counters).
+
 ## Server Mod 2.1 — `v1.0.0-mod.2.1` — 2026-12-29
 
 ### Bug Fixes
