@@ -1,11 +1,15 @@
 
+> [!IMPORTANT]
+> This is the **Tsumiru Server Mod fork**. Fork features, install options and upgrade instructions are in **[Fork notes: Tsumiru Server Mod](#fork-notes-tsumiru-server-mod-unofficial-fork)** below. The original stock Suwayomi-Server documentation is kept below for reference under **[Upstream notes: Suwayomi-Server](#upstream-notes-suwayomi-server-original-project)**.
+
 | Build                                                                                         | Stable                                                                                                                                                                   | Preview                                                                                                                                                                                                                                           | Support Server |
 |-----------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------|
 | ![CI](https://github.com/Suwayomi/Suwayomi-Server/actions/workflows/build_push.yml/badge.svg) | [![stable release](https://img.shields.io/github/release/Suwayomi/Suwayomi-Server.svg?maxAge=3600&label=download)](https://github.com/Suwayomi/Suwayomi-Server/releases) | [![preview](https://img.shields.io/badge/dynamic/json?url=https://github.com/Suwayomi/Suwayomi-Server-preview/raw/main/index.json&label=download&query=$.latest&color=blue)](https://github.com/Suwayomi/Suwayomi-Server-preview/releases/latest) | [![Discord](https://img.shields.io/discord/801021177333940224.svg?label=discord&labelColor=7289da&color=2c2f33&style=flat)](https://discord.gg/DDZdqZWaHA) |
 
 ## Table of Contents
+- [Fork notes: Tsumiru Server Mod (unofficial fork)](#fork-notes-tsumiru-server-mod-unofficial-fork)
+- [Upstream notes: Suwayomi-Server (original project)](#upstream-notes-suwayomi-server-original-project)
 - [What is Suwayomi?](#what-is-suwayomi)
-  - [Tsumiru Server Mod (unofficial fork)](#tsumiru-server-mod-unofficial-fork)
   - [Features](#features)
 - [Suwayomi client projects](#suwayomi-client-projects)
   - [Integrated clients](#integrated-clients)
@@ -35,12 +39,7 @@
   - [Disclaimer](#disclaimer)
 <!-- Generated with https://ecotrust-canada.github.io/markdown-toc/ -->
 
-# What is Suwayomi?
-<img src="https://github.com/Suwayomi/Suwayomi-Server/raw/master/server/src/main/resources/icon/faviconlogo.png" alt="drawing" width="200"/>
-
-A free and open source manga reader server that runs extensions built for [Mihon (Tachiyomi)](https://mihon.app/).
-
-## Tsumiru Server Mod (unofficial fork)
+## Fork notes: Tsumiru Server Mod (unofficial fork)
 
 This repository is an **unofficial community mod** of [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server). It is not affiliated with or endorsed by the Suwayomi or Mihon projects. All original code and features come from the upstream project — please support and star the upstream source:
 
@@ -49,7 +48,15 @@ This repository is an **unofficial community mod** of [Suwayomi-Server](https://
 - **Upstream client (Tsumiru):** https://github.com/Suwayomi/Suwayomi-Tsumiru
 - **Local source implementation origins:** Mihon / Tachiyomi (https://github.com/mihonapp/mihon)
 
-Inherited Suwayomi-Server features include Mihon/Tachiyomi extension support, source browsing and search, library/categories, automated library updates, automated downloads and offline reading, tracking, backup/restore (Mihon `.tachibk` compatible), OPDS, local source, and the GraphQL API/web UI. See the upstream README for the full feature list and original install options.
+Inherited Suwayomi-Server features include Mihon/Tachiyomi extension support, source browsing and search, library/categories, automated library updates, automated downloads and offline reading, tracking, backup/restore (Mihon `.tachibk` compatible), OPDS, local source, and the GraphQL API/web UI. See the [Upstream notes: Suwayomi-Server](#upstream-notes-suwayomi-server-original-project) below for the full upstream feature list and original install options.
+
+| Tracking | Value |
+| --- | --- |
+| Fork release | `v1.0.0-mod.1` |
+| Docker image | `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.1` (`:latest`) |
+| Upstream baseline | `Suwayomi/Suwayomi-Server` `master` @ `c10e0a66` (preview `v2.4.2539`, 2026-12-22) |
+| Fork docs updated | 2026-12-28 |
+| Changelog | [CHANGELOG-mod.md](CHANGELOG-mod.md) |
 
 ### Features added by this mod
 
@@ -130,7 +137,17 @@ Requires JDK 21. Do not use the thin `server/build/libs/server-1.0.jar`; it omit
 
 See [CHANGELOG-mod.md](CHANGELOG-mod.md) for the mod change history.
 
-> The remaining sections below document upstream Suwayomi-Server for reference. For this fork, use the install, configuration and upgrade sections above.
+## Upstream notes: Suwayomi-Server (original project)
+
+> [!NOTE]
+> Everything below this heading is the **original upstream stock Suwayomi-Server documentation**, inherited from [Suwayomi/Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server). It is kept for reference and describes stock Suwayomi, not this mod. For the mod use the Fork notes above and the fork's [Releases](https://github.com/Skelomorph/Suwayomi-Server/releases/latest) or `ghcr.io/skelomorph/suwayomi-server` Docker image.
+>
+> Snapshot baseline: upstream `master` @ `c10e0a66` (preview `v2.4.2539`, 2026-12-22).
+
+# What is Suwayomi?
+<img src="https://github.com/Suwayomi/Suwayomi-Server/raw/master/server/src/main/resources/icon/faviconlogo.png" alt="drawing" width="200"/>
+
+A free and open source manga reader server that runs extensions built for [Mihon (Tachiyomi)](https://mihon.app/).
 
 Suwayomi is an independent Mihon (Tachiyomi) compatible software and is **not a Fork of** Mihon (Tachiyomi).
 

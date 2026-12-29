@@ -1,5 +1,7 @@
 # Upgrading Suwayomi Server Mod
 
+Last updated: 2026-12-28 (fork release `v1.0.0-mod.1`).
+
 This fork carries all server-side customizations in source (no post-build class splicing required):
 
 - Mod REST API: `ModController.kt` + `GlobalAPI.kt` (`/api/v1/mod/...`)
