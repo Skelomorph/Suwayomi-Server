@@ -27,9 +27,9 @@ import java.io.File
 /**
  * LOCAL MOD: server-side helpers for Tsumiru Mod clients.
  *  - POST /api/v1/mod/report: record a client failure report and optionally re-enqueue the chapter.
- *  - POST /api/v1/mod/devices/{deviceId}/sync: report downloaded/failed chapters for cross-device sync.
+ *  - POST /api/v1/mod/devices/{deviceId}/sync: report downloaded/failed chapters and keep rules for cross-device sync.
  *  - POST /api/v1/mod/devices/{deviceId}/storage: report device storage usage.
- *  - GET  /api/v1/mod/devices: list known devices and merged downloaded chapters for this user.
+ *  - GET  /api/v1/mod/devices: list known devices, merged downloaded chapters and merged keep rules for this user.
  */
 object ModController {
     private val logger = KotlinLogging.logger {}
@@ -60,6 +60,13 @@ object ModController {
         val retryScheduled: Boolean = false,
     )
 
+    data class ModKeepRule(
+        val mangaId: Int = 0,
+        val rule: String = "off",
+        val keepUnreadCount: Int = 3,
+        val updatedAt: Long = 0,
+    )
+
     data class ModDeviceSyncRequest(
         val name: String = "Device",
         val downloadedChapterIds: List<Int> = emptyList(),
@@ -68,6 +75,8 @@ object ModController {
         val storageTotalBytes: Long? = null,
         val storageFreeBytes: Long? = null,
         val chapterCount: Int? = null,
+        // Null means an older client omitted the field: preserve this device's previous rules.
+        val keepRules: List<ModKeepRule>? = null,
     )
 
     data class ModStorageRequest(
@@ -88,6 +97,7 @@ object ModController {
         val storageTotalBytes: Long? = null,
         val storageFreeBytes: Long? = null,
         val chapterCount: Int? = null,
+        val keepRules: List<ModKeepRule> = emptyList(),
     )
 
     data class ModUserState(
@@ -103,6 +113,7 @@ object ModController {
         val devices: List<ModDeviceState> = emptyList(),
         val mergedDownloadedChapterIds: List<Int> = emptyList(),
         val mergedFailedChapterIds: List<Int> = emptyList(),
+        val mergedKeepRules: List<ModKeepRule> = emptyList(),
     )
 
     private fun stateFile(): File = File(Injekt.get<ApplicationDirs>().dataRoot, "mod-state.json")
@@ -171,12 +182,49 @@ object ModController {
             next
         }
 
+    private val allowedKeepRules = setOf("off", "nUnread", "allUnread", "all")
+
+    /** Drops malformed entries, keeps the newest copy per manga, and bounds the list. */
+    private fun sanitizeKeepRules(entries: List<ModKeepRule>): List<ModKeepRule> =
+        entries
+            .asSequence()
+            .filter { it.mangaId > 0 && it.rule in allowedKeepRules }
+            .map {
+                ModKeepRule(
+                    mangaId = it.mangaId,
+                    rule = it.rule,
+                    keepUnreadCount = it.keepUnreadCount.coerceIn(1, 1000),
+                    updatedAt = it.updatedAt.coerceAtLeast(0),
+                )
+            }
+            .groupBy { it.mangaId }
+            .mapNotNull { (_, copies) -> copies.maxByOrNull { it.updatedAt } }
+            .sortedBy { it.mangaId }
+            .take(5000)
+
+    private fun mergeKeepRules(devices: Collection<ModDeviceState>): List<ModKeepRule> {
+        val best = mutableMapOf<Int, ModKeepRule>()
+        for (device in devices) {
+            for (candidate in device.keepRules) {
+                val current = best[candidate.mangaId]
+                if (current == null ||
+                    candidate.updatedAt > current.updatedAt ||
+                    (candidate.updatedAt == current.updatedAt && candidate.rule != "off" && current.rule == "off")
+                ) {
+                    best[candidate.mangaId] = candidate
+                }
+            }
+        }
+        return best.values.sortedBy { it.mangaId }
+    }
+
     private fun devicesResponse(user: ModUserState): ModDevicesResponse {
         val devices = user.devices.values.sortedByDescending { it.updatedAt }
         return ModDevicesResponse(
             devices = devices,
             mergedDownloadedChapterIds = devices.flatMap { it.downloadedChapterIds }.distinct().sorted(),
             mergedFailedChapterIds = devices.flatMap { it.failedChapterIds }.distinct().sorted(),
+            mergedKeepRules = mergeKeepRules(devices),
         )
     }
 
@@ -239,6 +287,7 @@ object ModController {
                         storageTotalBytes = req.storageTotalBytes?.coerceAtLeast(0) ?: prev?.storageTotalBytes,
                         storageFreeBytes = req.storageFreeBytes?.coerceAtLeast(0) ?: prev?.storageFreeBytes,
                         chapterCount = req.chapterCount?.coerceAtLeast(0) ?: prev?.chapterCount,
+                        keepRules = req.keepRules?.let(::sanitizeKeepRules) ?: prev?.keepRules ?: emptyList(),
                     )
                 current.copy(devices = current.devices + (deviceId to device))
             }
@@ -270,6 +319,7 @@ object ModController {
                         storageTotalBytes = req.totalBytes.coerceAtLeast(0),
                         storageFreeBytes = req.freeBytes.coerceAtLeast(0),
                         chapterCount = req.chapterCount.coerceAtLeast(0),
+                        keepRules = prev?.keepRules ?: emptyList(),
                     )
                 current.copy(devices = current.devices + (deviceId to device))
             }

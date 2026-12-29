@@ -52,19 +52,19 @@ Inherited Suwayomi-Server features include Mihon/Tachiyomi extension support, so
 
 | Tracking | Value |
 | --- | --- |
-| Fork release | `v1.0.0-mod.1` |
+| Fork release | `v1.0.0-mod.1.1` |
 | Docker image | `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.1` (`:latest`) |
 | Upstream baseline | `Suwayomi/Suwayomi-Server` `master` @ `c10e0a66` (preview `v2.4.2539`, 2026-12-22) |
-| Fork docs updated | 2026-12-28 |
+| Fork docs updated | 2026-12-29 |
 | Changelog | [CHANGELOG-mod.md](CHANGELOG-mod.md) |
 
 ### Features added by this mod
 
 - **Mod REST API** under `/api/v1/mod`:
   - `POST /api/v1/mod/report` — record a client failure report (`deviceId`, `mangaId`, `chapterId`, `kind`, `message`, `retry`) and optionally trigger a server-side retry by re-enqueueing the chapter through `DownloadManager`.
-  - `POST /api/v1/mod/devices/{deviceId}/sync` — report a device's downloaded/failed chapter IDs and storage usage; returns known devices plus merged downloaded/failed chapter IDs for cross-device download sync.
+  - `POST /api/v1/mod/devices/{deviceId}/sync` — report a device's downloaded/failed chapter IDs, storage usage and per-series keep rules (`keepRules`); returns known devices plus merged downloaded/failed chapter IDs and `mergedKeepRules` for cross-device sync.
   - `POST /api/v1/mod/devices/{deviceId}/storage` — report per-device storage usage.
-  - `GET /api/v1/mod/devices` — list known devices and merged chapter state for the authenticated user.
+  - `GET /api/v1/mod/devices` — list known devices and merged chapter/keep-rule state for the authenticated user.
   - State is stored per user in `mod-state.json` in the server data directory; endpoints reuse the server's existing authentication (UI login bearer / simple login cookie / basic auth).
 - **Queue-visible chapter state** (`DownloadManager.isChapterPending`, `ChapterType.isDownloaded`): chapters queued/downloading on the server appear available so Tsumiru on-device downloads fetch pages immediately instead of timing out while waiting for the server queue.
 - **Queue-friendly source errors**: chapter page fetches that fail on the upstream source return HTTP 503 instead of 424, so clients keep chapters queued/resumable instead of marking them Failed.

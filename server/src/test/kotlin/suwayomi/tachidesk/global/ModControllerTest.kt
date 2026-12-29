@@ -109,6 +109,53 @@ class ModControllerTest {
     }
 
     @Test
+    fun `keep rules merge by newest timestamp and old clients preserve them`() {
+        val (phoneCode, phoneBody) =
+            post(
+                "/api/v1/mod/devices/phone-1/sync",
+                """{"name":"Phone","keepRules":[{"mangaId":10,"rule":"nUnread","keepUnreadCount":5,"updatedAt":100},{"mangaId":11,"rule":"all","keepUnreadCount":3,"updatedAt":100},{"mangaId":12,"rule":"bogus","keepUnreadCount":3,"updatedAt":999}]}""",
+            )
+        assertEquals(200, phoneCode)
+        assertTrue(phoneBody.contains("\"mangaId\":10"))
+        assertTrue(phoneBody.contains("\"rule\":\"nUnread\""))
+
+        val (tabletCode, tabletBody) =
+            post(
+                "/api/v1/mod/devices/tablet-2/sync",
+                """{"name":"Tablet","keepRules":[{"mangaId":10,"rule":"allUnread","keepUnreadCount":7,"updatedAt":200},{"mangaId":11,"rule":"all","keepUnreadCount":3,"updatedAt":100}]}""",
+            )
+        assertEquals(200, tabletCode)
+        assertTrue(tabletBody.contains("\"mangaId\":10"))
+        assertTrue(tabletBody.contains("\"rule\":\"allUnread\""))
+        assertTrue(tabletBody.contains("\"keepUnreadCount\":7"))
+        assertFalse(tabletBody.contains("bogus"))
+
+        // An old client omits keepRules entirely; the device's previous rules must remain.
+        val (oldClientCode, oldClientBody) =
+            post(
+                "/api/v1/mod/devices/phone-1/sync",
+                """{"name":"Phone","downloadedChapterIds":[1]}""",
+            )
+        assertEquals(200, oldClientCode)
+        assertTrue(oldClientBody.contains("\"mangaId\":11"))
+        assertTrue(oldClientBody.contains("\"rule\":\"allUnread\""))
+
+        // Storage reports must not erase rules either.
+        val (storageCode, storageBody) =
+            post(
+                "/api/v1/mod/devices/phone-1/storage",
+                """{"name":"Phone","usedBytes":10,"totalBytes":100,"freeBytes":90,"chapterCount":1}""",
+            )
+        assertEquals(200, storageCode)
+        assertTrue(storageBody.contains("\"mangaId\":11"))
+
+        val (listCode, listBody) = get("/api/v1/mod/devices")
+        assertEquals(200, listCode)
+        assertTrue(listBody.contains("\"mergedKeepRules\""))
+        assertTrue(listBody.contains("\"mangaId\":11"))
+    }
+
+    @Test
     fun `report stores entry without retrying when retry is false`() {
         val (code, body) =
             post(

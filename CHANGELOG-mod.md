@@ -3,6 +3,11 @@
 Unofficial community mod of [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server).
 Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 
+## Server Mod 1.1 — `v1.0.0-mod.1.1` — 2026-12-29
+
+### Bug Fixes
+- **Cross-device keep-rule sync**: device sync accepts optional `keepRules` (`mangaId`, `rule`, `keepUnreadCount`, `updatedAt`) and returns `mergedKeepRules` (newest edit per series wins, with `off` tombstones). Older clients that omit the field keep their previous rules, and storage reports do not erase them.
+
 ## Server Mod 1 — `v1.0.0-mod.1` — 2026-12-28 (based on upstream `c10e0a66` / preview v2.4.2539)
 
 Docker image: `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.1` and `:latest`.
