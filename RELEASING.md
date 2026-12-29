@@ -33,7 +33,28 @@ date, and the `Last updated` line in this file/`UPGRADING.md` on every release.
    - Never run a full Docker build on a production homelab host if disk/RAM is tight; use CI or a
      test host.
 
-## 2. Publish to GitHub + GHCR
+## 2. Pre-release browser/runtime test gate
+
+Do not push a release tag or publish assets until these checks pass for the exact commit being released.
+
+### Docker / server runtime
+- [ ] `./gradlew -Dorg.gradle.jvmargs=-Xmx4g :server:test :server:shadowJar --no-daemon` succeeds.
+- [ ] Fat jar (`server/build/Suwayomi-Server-v<version>.jar`) exists and contains the markers (`ArchiveBridge`, `ModController`, `DownloadManager.isChapterPending`, `ChapterType`, `JavalinSetup`, `kotlinx.coroutines.GlobalScope`). Never deploy the thin `server/build/libs/server-1.0.jar`.
+- [ ] Fresh-volume Docker runtime test: build image, start on a test port, confirm `data/server.conf` is seeded, `GET /` = 200, `GET /api/v1/mod/devices` = 200 with auth `NONE` (or 401 with auth enabled), no startup errors.
+- [ ] For a running server/homelab deployment: verify `/opt/suwayomi/data/webUI/index.html` includes `/throttle-widget.js`, `/throttle-status.json` returns raw stats JSON, and `/downloads` returns 200.
+
+### Browser visual check (mandatory)
+1. Open the server WebUI in a real browser at `/downloads`.
+2. If the homelab Download stats widget is deployed, confirm the **Downloads & archive** card renders above the queue with live values: Downloaded total, Local chapters, Free space, Archive activity (Archived/Unarchived/Purged/Repurged), Cumulative history toggle, and queue/throttle footer; no clipped or overflowing text.
+3. Verify the WebUI root and key page load without console errors introduced by the new jar.
+4. Capture a screenshot of `/downloads` and include it in the release test record.
+
+### Homelab deployment gate
+- [ ] Backups taken: jar (`patched/tachidesk_latest.jar.pre-*`), `guard.expected.json.bak-*`, `docker-compose.yml.bak-*`.
+- [ ] Host and container jar SHA256 match after deploy; guard rc=0; archive `/health` 200; `/api/v1/mod/devices` returns 401 with UI_LOGIN (or 200 with auth NONE).
+- [ ] Record/update HomeLab `docs/status-notes.js` + `docs/changelog.md` and run `publish-status-changelog.ps1` (`VERIFY PASS`) for any monitored-service restart.
+
+## 3. Publish to GitHub + GHCR
 
 1. Commit on `master` and push:
    ```bash
@@ -62,7 +83,7 @@ date, and the `Last updated` line in this file/`UPGRADING.md` on every release.
    `C:\Users\tylor\OpenCodeWork\HomeLab\artifacts\` and
    `Y:\Ventoy\Software Configs\AI\HomeLab\artifacts\`; verify SHA256.
 
-## 3. Homelab deployment (nc-new)
+## 4. Homelab deployment (nc-new)
 
 1. Pre-flight/backup:
    ```bash
@@ -92,7 +113,7 @@ date, and the `Last updated` line in this file/`UPGRADING.md` on every release.
    `Suwayomi WebUI`) and `docs/changelog.md`, publish with `scripts/publish-status-changelog.ps1`
    (`VERIFY PASS`), and copy both files to Y: if sync does not push automatically.
 
-## 4. Rollback
+## 5. Rollback
 - Stop container, restore `docker-compose.yml.bak-*`, `tachidesk_latest.jar.pre-*`,
   `guard.expected.json.bak-*`, remove `guard.blocked`, then `docker compose up -d --force-recreate`.
 - For image rollback: restore pinned image digest in compose; for data issues restore pre-upgrade
