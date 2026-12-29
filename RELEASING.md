@@ -113,3 +113,12 @@ Private deployments may have their own jar mount, guard script and reverse proxy
   `guard.expected.json.bak-*`, remove `guard.blocked`, then `docker compose up -d --force-recreate`.
 - For image rollback: restore pinned image digest in compose; for data issues restore pre-upgrade
   backups.
+
+## Definition of Done (mandatory)
+- Build a requirement-to-evidence checklist for every backlog acceptance bullet; mark an item
+  **partial** and open a follow-up item for any unchecked bullet instead of calling it complete.
+- Every user-facing server page/panel must be linked from the normal WebUI navigation/menu, have a
+  secure login/token flow, and be verified in a real browser screenshot showing the navigation path.
+- Verify old client payloads and old state files against the new server; new fields must be additive.
+- Do not claim completion from endpoint/unit tests alone; require real browser visual verification,
+  Docker/runtime checks, and live health checks where applicable.
