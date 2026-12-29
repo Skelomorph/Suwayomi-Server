@@ -43,6 +43,13 @@ Do not push a release tag or publish assets until these checks pass for the exac
 - [ ] Fresh-volume Docker runtime test: build image, start on a test port, confirm `data/server.conf` is seeded, `GET /` = 200, `GET /api/v1/mod/devices` = 200 with auth `NONE` (or 401 with auth enabled), no startup errors.
 - [ ] For a running server/homelab deployment: verify `/opt/suwayomi/data/webUI/index.html` includes `/throttle-widget.js`, `/throttle-status.json` returns raw stats JSON, and `/downloads` returns 200.
 
+### Backward compatibility checks (mandatory for every server change/release)
+- [ ] **Replace-in-place compatibility:** upgrading from the previous Server Mod jar preserves existing data (`database.mv.db`, `server.conf`, downloads, backups, `mod-state.json`). New JSON/config fields must be additive with safe defaults; old `mod-state.json` must load unchanged.
+- [ ] **API compatibility:** existing `/api/v1/mod` endpoints keep accepting previous client payloads (missing fields default); new fields are optional/additive. Old clients (or clients without mod support) continue working against the new server, and the new client degrades gracefully against an older server.
+- [ ] **Config/toolkit compatibility:** existing `server.conf` keys and default behavior remain valid; Docker upgrades keep `data/` and `server.conf`; `scripts/update.sh` preserves data and previous image tag for rollback. Never require destructive DB/config changes in a minor release.
+- [ ] **Jar/upstream compatibility:** replacing the patched startup jar in the pinned image still boots, passes guard markers/SHA checks, and preserves queue/library/archive state; record any upstream image digest change explicitly in `UPGRADING.md`/release notes.
+- [ ] If a breaking change is unavoidable, bump the mod release major/minor appropriately, provide migration or fallback handling, and document it in `CHANGELOG-mod.md` and `UPGRADING.md`.
+
 ### Browser visual check (mandatory)
 1. Open the server WebUI in a real browser at `/downloads`.
 2. If the homelab Download stats widget is deployed, confirm the **Downloads & archive** card renders above the queue with live values: Downloaded total, Local chapters, Free space, Archive activity (Archived/Unarchived/Purged/Repurged), Cumulative history toggle, and queue/throttle footer; no clipped or overflowing text.
