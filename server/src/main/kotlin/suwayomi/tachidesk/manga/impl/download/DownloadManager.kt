@@ -35,6 +35,7 @@ import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.graphql.types.ChapterDownloadReorder
 import suwayomi.tachidesk.manga.impl.download.model.DownloadChapter
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
+import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Downloading
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Error
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Queued
 import suwayomi.tachidesk.manga.impl.download.model.DownloadStatus
@@ -176,6 +177,13 @@ object DownloadManager {
             notifyFlow.emit(Unit)
         }
     }
+
+    // Report queued/downloading chapters as available so Tsumiru on-device downloads fetch
+    // pages instead of giving up while waiting on the server queue.
+    fun isChapterPending(chapterId: Int): Boolean =
+        downloadQueue.any {
+            it.chapterId == chapterId && (it.state == Queued || it.state == Downloading)
+        }
 
     fun getStatus(): DownloadStatus =
         DownloadStatus(

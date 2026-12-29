@@ -1,0 +1,11 @@
+.gradle
+.kotlin
+build
+server/build
+AndroidCompat/build
+buildSrc/build
+*.iml
+.idea
+data
+backups
+.env

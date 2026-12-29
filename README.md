@@ -39,6 +39,95 @@
 
 A free and open source manga reader server that runs extensions built for [Mihon (Tachiyomi)](https://mihon.app/).
 
+## Tsumiru Server Mod (unofficial fork)
+
+This repository is an **unofficial community mod** of [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server). It is not affiliated with or endorsed by the Suwayomi or Mihon projects. All original code and features come from the upstream project — please support and star the upstream source:
+
+- **Upstream server:** https://github.com/Suwayomi/Suwayomi-Server
+- **Paired client mod:** https://github.com/Skelomorph/Suwayomi-Tsumiru
+- **Upstream client (Tsumiru):** https://github.com/Suwayomi/Suwayomi-Tsumiru
+- **Local source implementation origins:** Mihon / Tachiyomi (https://github.com/mihonapp/mihon)
+
+Inherited Suwayomi-Server features include Mihon/Tachiyomi extension support, source browsing and search, library/categories, automated library updates, automated downloads and offline reading, tracking, backup/restore (Mihon `.tachibk` compatible), OPDS, local source, and the GraphQL API/web UI. See the upstream README for the full feature list and original install options.
+
+### Features added by this mod
+
+- **Mod REST API** under `/api/v1/mod`:
+  - `POST /api/v1/mod/report` — record a client failure report (`deviceId`, `mangaId`, `chapterId`, `kind`, `message`, `retry`) and optionally trigger a server-side retry by re-enqueueing the chapter through `DownloadManager`.
+  - `POST /api/v1/mod/devices/{deviceId}/sync` — report a device's downloaded/failed chapter IDs and storage usage; returns known devices plus merged downloaded/failed chapter IDs for cross-device download sync.
+  - `POST /api/v1/mod/devices/{deviceId}/storage` — report per-device storage usage.
+  - `GET /api/v1/mod/devices` — list known devices and merged chapter state for the authenticated user.
+  - State is stored per user in `mod-state.json` in the server data directory; endpoints reuse the server's existing authentication (UI login bearer / simple login cookie / basic auth).
+- **Queue-visible chapter state** (`DownloadManager.isChapterPending`, `ChapterType.isDownloaded`): chapters queued/downloading on the server appear available so Tsumiru on-device downloads fetch pages immediately instead of timing out while waiting for the server queue.
+- **Queue-friendly source errors**: chapter page fetches that fail on the upstream source return HTTP 503 instead of 424, so clients keep chapters queued/resumable instead of marking them Failed.
+- **Comix UTF-8 WebView fix** (upstream PR #2623): `loadDataWithBaseURL` pages are served as UTF-8 with a BOM so extensions like Comix can read their signing key.
+- **Optional archive-first restore hook**: when `SUWAYOMI_ARCHIVE_URL` is configured, missing local chapter CBZs are restored from an external archive service (`POST /restore`) before touching the online source. Disabled when the environment variable is unset.
+
+### Install / run the mod server
+
+**Option A — Docker Compose (recommended):**
+```bash
+git clone https://github.com/Skelomorph/Suwayomi-Server.git
+cd Suwayomi-Server
+./scripts/install.sh
+# or: docker compose up -d --build
+```
+This builds the jar from source, installs it into the matching official Suwayomi image, seeds `config/server.conf` defaults into `data/server.conf` on first run, starts FlareSolverr, and persists data in `./data`. Customize ports/timezone in `.env` (copy `.env.example`). Open `http://localhost:4567/`.
+
+**Option B — Docker image directly:**
+```bash
+# published image (built by GitHub Actions):
+docker pull ghcr.io/skelomorph/suwayomi-server:latest
+docker run -d --name suwayomi-mod -p 4567:4567 \
+  -v suwayomi-mod-data:/home/suwayomi/.local/share/Tachidesk \
+  ghcr.io/skelomorph/suwayomi-server:latest
+
+# or build locally:
+docker build -t suwayomi-server-mod:local .
+docker run -d --name suwayomi-mod -p 4567:4567 \
+  -v suwayomi-mod-data:/home/suwayomi/.local/share/Tachidesk \
+  suwayomi-server-mod:local
+```
+A fresh volume gets the bundled default `server.conf` automatically. For an existing Suwayomi data directory, mount it at `/home/suwayomi/.local/share/Tachidesk` and keep your existing `server.conf`, database, downloads and backups (the mod adds `mod-state.json` and does not change upstream data formats).
+
+**Option C — Mount a built jar into the official image:**
+```yaml
+services:
+  suwayomi:
+    image: ghcr.io/suwayomi/suwayomi-server@sha256:cdd2876a0c04ec42f9edccc7d6532109cbae4189c08d6de2b7bbc2ce55981e0d
+    restart: unless-stopped
+    ports:
+      - "4567:4567"
+    volumes:
+      - ./data:/home/suwayomi/.local/share/Tachidesk
+      - ./server/build/Suwayomi-Server-v2.4.2539.jar:/home/suwayomi/startup/tachidesk_latest.jar:ro
+```
+(Adjust the version in the jar name to match the built `Suwayomi-Server-v*.jar`.)
+In this setup only the `.jar` is needed (with the existing Suwayomi config/database/downloads); Docker itself comes from the official image.
+
+**Option D — Build and run the jar directly (JDK 21):**
+```bash
+git clone https://github.com/Skelomorph/Suwayomi-Server.git
+cd Suwayomi-Server
+./gradlew shadowJar
+# produces server/build/Suwayomi-Server-v<version>.jar (the shaded fat jar)
+# run the produced jar with your usual Suwayomi-Server config/data mounts
+```
+Requires JDK 21.
+
+### Configuration and optional hooks
+
+- `data/server.conf` is seeded from `config/server.conf` on first install and contains safe headless defaults (`systemTrayEnabled=false`, `initialOpenInBrowserEnabled=false`, `downloadAsCbz=true`). Edit `data/server.conf` and restart the container to apply changes. Set `server.authMode` to `UI_LOGIN` or another auth mode before exposing the server publicly.
+- Optional archive-first hook env vars (disabled when unset):
+  - `SUWAYOMI_ARCHIVE_URL` — base URL of the archive service (e.g. `http://172.22.0.1:4579`)
+  - `SUWAYOMI_ARCHIVE_TOKEN` — optional `X-Archive-Token` header value
+- Compose pins the Docker network to `172.22.0.0/16` (gateway `172.22.0.1`) by default so host services such as an archive service can be reached at a stable gateway; override `SUWAYOMI_SUBNET`/`SUWAYOMI_GATEWAY` in `.env` if needed.
+- `./scripts/update.sh` performs a safe in-place update with config/data metadata backup and previous-image tagging for rollback. See [UPGRADING.md](UPGRADING.md) for the full same-fork and upstream-rebase upgrade procedure.
+
+### Added server mod notes
+
+See [CHANGELOG-mod.md](CHANGELOG-mod.md) for the mod change history.
+
 Suwayomi is an independent Mihon (Tachiyomi) compatible software and is **not a Fork of** Mihon (Tachiyomi).
 
 Suwayomi-Server is as multi-platform as you can get. Any platform that runs java and/or has a modern browser can run it. This includes Windows, Linux, macOS, chrome OS, etc. Follow [Downloading and Running the app](#downloading-and-running-the-app) for installation instructions.

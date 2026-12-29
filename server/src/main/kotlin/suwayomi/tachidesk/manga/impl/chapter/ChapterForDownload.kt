@@ -23,7 +23,10 @@ import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
+import suwayomi.tachidesk.archive.ArchiveBridge
 import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import suwayomi.tachidesk.manga.impl.util.source.GetSource.getSourceOrStub
 import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
@@ -176,10 +179,28 @@ private class ChapterForDownload(
     suspend fun asDownloadReady(): ChapterDataClass {
         val log = KotlinLogging.logger("${logger.name}::asDownloadReady")
 
-        val downloadPageCount = runCatching { ChapterDownloadHelper.getImageCount(mangaId, chapterId) }.getOrDefault(0)
+        var downloadPageCount = runCatching { ChapterDownloadHelper.getImageCount(mangaId, chapterId) }.getOrDefault(0)
         val isMarkedAsDownloaded = chapterEntry[ChapterTable.isDownloaded]
         val dbPageCount = chapterEntry[ChapterTable.pageCount]
-        val doesDownloadExist = downloadPageCount != 0
+        var doesDownloadExist = downloadPageCount != 0
+
+        // Archive-first hook: restore from the optional local archive before touching the online
+        // source. Only used when the local CBZ is missing.
+        if (!doesDownloadExist) {
+            val restoredFromArchive =
+                withContext(Dispatchers.IO) {
+                    ArchiveBridge.restoreFromArchive(
+                        chapterId = chapterId,
+                        mangaId = mangaId,
+                        chapterName = chapterEntry[ChapterTable.name],
+                        scanlator = chapterEntry[ChapterTable.scanlator],
+                    )
+                }
+            if (restoredFromArchive) {
+                downloadPageCount = runCatching { ChapterDownloadHelper.getImageCount(mangaId, chapterId) }.getOrDefault(0)
+                doesDownloadExist = downloadPageCount != 0
+            }
+        }
 
         log.debug { "isMarkedAsDownloaded= $isMarkedAsDownloaded, dbPageCount= $dbPageCount, downloadPageCount= $downloadPageCount" }
 

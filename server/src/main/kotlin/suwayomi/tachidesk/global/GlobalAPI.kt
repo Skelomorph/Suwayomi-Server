@@ -9,7 +9,9 @@ package suwayomi.tachidesk.global
 
 import io.javalin.apibuilder.ApiBuilder.get
 import io.javalin.apibuilder.ApiBuilder.path
+import io.javalin.apibuilder.ApiBuilder.post
 import io.javalin.apibuilder.ApiBuilder.ws
+import suwayomi.tachidesk.global.controller.ModController
 import suwayomi.tachidesk.global.controller.SettingsController
 import suwayomi.tachidesk.global.controller.WebViewController
 
@@ -21,6 +23,14 @@ object GlobalAPI {
         path("webview") {
             get("", WebViewController.webview)
             ws("", WebViewController::webviewWS)
+        }
+        path("mod") {
+            post("report", ModController::report)
+            path("devices") {
+                get("", ModController::devices)
+                post("{deviceId}/sync", ModController::syncDevice)
+                post("{deviceId}/storage", ModController::storage)
+            }
         }
     }
 }

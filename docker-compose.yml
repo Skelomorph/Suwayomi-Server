@@ -1,0 +1,34 @@
+services:
+  suwayomi-mod:
+    build: .
+    image: suwayomi-server-mod:local
+    container_name: suwayomi-mod
+    restart: unless-stopped
+    ports:
+      - "${SUWAYOMI_PORT:-4567}:4567"
+    volumes:
+      # Suwayomi data (server.conf, database, downloads, backups, local source)
+      - ./data:/home/suwayomi/.local/share/Tachidesk
+      # The entrypoint seeds data/server.conf from config/server.conf on first run.
+    environment:
+      - TZ=${TZ:-UTC}
+      - FLARESOLVERR_ENABLED=${FLARESOLVERR_ENABLED:-false}
+      - FLARESOLVERR_URL=http://flaresolverr:8191
+      # Optional archive-first hook (leave empty to disable)
+      - SUWAYOMI_ARCHIVE_URL=${SUWAYOMI_ARCHIVE_URL:-}
+      - SUWAYOMI_ARCHIVE_TOKEN=${SUWAYOMI_ARCHIVE_TOKEN:-}
+    depends_on:
+      - flaresolverr
+
+  flaresolverr:
+    image: ghcr.io/thephaseless/byparr:latest
+    container_name: flaresolverr-mod
+    restart: unless-stopped
+
+networks:
+  default:
+    name: suwayomi-mod_default
+    ipam:
+      config:
+        - subnet: ${SUWAYOMI_SUBNET:-172.22.0.0/16}
+          gateway: ${SUWAYOMI_GATEWAY:-172.22.0.1}

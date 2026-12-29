@@ -16,6 +16,7 @@ import suwayomi.tachidesk.graphql.server.primitives.Edge
 import suwayomi.tachidesk.graphql.server.primitives.Node
 import suwayomi.tachidesk.graphql.server.primitives.NodeList
 import suwayomi.tachidesk.graphql.server.primitives.PageInfo
+import suwayomi.tachidesk.manga.impl.download.DownloadManager
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
 import java.util.concurrent.CompletableFuture
@@ -78,7 +79,8 @@ class ChapterType(
         row.getOrNull(ChapterUserTable.isBookmarked) ?: false,
         row.getOrNull(ChapterUserTable.lastPageRead) ?: 0,
         row.getOrNull(ChapterUserTable.lastReadAt) ?: 0,
-        row.getOrNull(ChapterUserTable.isDownloaded) ?: false,
+        (row.getOrNull(ChapterUserTable.isDownloaded) ?: false) ||
+            DownloadManager.isChapterPending(row[ChapterTable.id].value),
     )
 
     fun manga(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<MangaType> =

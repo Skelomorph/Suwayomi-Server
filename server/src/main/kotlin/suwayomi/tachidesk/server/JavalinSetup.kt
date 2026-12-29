@@ -425,9 +425,18 @@ object JavalinSetup {
 
     // 424 rather than 502: clients and proxies read 502 to 504 as the server being down
     private fun Context.sourceFailed(message: String?) {
-        status(HttpStatus.FAILED_DEPENDENCY)
+        // Tsumiru treats 502-504 as transient/offline (chapter stays queued/resumable) and 424 as
+        // a permanent chapter failure. Return 503 for chapter page fetches when the source fails
+        // (429/403 etc.) so on-device downloads stay queued instead of being marked Failed.
+        if (PATH_PAGE_PATTERN.matches(path())) {
+            status(503)
+        } else {
+            status(HttpStatus.FAILED_DEPENDENCY)
+        }
         result(message ?: "Source request failed")
     }
+
+    private val PATH_PAGE_PATTERN = Regex("^/api/v1/manga/\\d+/chapter/\\d+/page/\\d+/?$")
 
     private fun <T : Any> Context.setAttribute(
         attribute: Attribute<T>,
