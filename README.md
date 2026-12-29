@@ -5,6 +5,7 @@
 
 ## Table of Contents
 - [What is Suwayomi?](#what-is-suwayomi)
+  - [Tsumiru Server Mod (unofficial fork)](#tsumiru-server-mod-unofficial-fork)
   - [Features](#features)
 - [Suwayomi client projects](#suwayomi-client-projects)
   - [Integrated clients](#integrated-clients)
@@ -72,12 +73,13 @@ cd Suwayomi-Server
 ./scripts/install.sh
 # or: docker compose up -d --build
 ```
-This builds the jar from source, installs it into the matching official Suwayomi image, seeds `config/server.conf` defaults into `data/server.conf` on first run, starts FlareSolverr, and persists data in `./data`. Customize ports/timezone in `.env` (copy `.env.example`). Open `http://localhost:4567/`.
+This builds the fat jar from source, installs it into the matching pinned official Suwayomi image, seeds `config/server.conf` defaults into `data/server.conf` on first run, starts the optional FlareSolverr sidecar service (disabled in the default server config), and persists data in `./data`. Customize ports/timezone in `.env` (copy `.env.example`). Open `http://localhost:4567/`.
 
 **Option B — Docker image directly:**
 ```bash
-# published image (built by GitHub Actions):
+# published image (built by GitHub Actions; use a pinned tag or latest):
 docker pull ghcr.io/skelomorph/suwayomi-server:latest
+# OR: docker pull ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.1
 docker run -d --name suwayomi-mod -p 4567:4567 \
   -v suwayomi-mod-data:/home/suwayomi/.local/share/Tachidesk \
   ghcr.io/skelomorph/suwayomi-server:latest
@@ -88,7 +90,7 @@ docker run -d --name suwayomi-mod -p 4567:4567 \
   -v suwayomi-mod-data:/home/suwayomi/.local/share/Tachidesk \
   suwayomi-server-mod:local
 ```
-A fresh volume gets the bundled default `server.conf` automatically. For an existing Suwayomi data directory, mount it at `/home/suwayomi/.local/share/Tachidesk` and keep your existing `server.conf`, database, downloads and backups (the mod adds `mod-state.json` and does not change upstream data formats).
+A fresh volume gets the bundled default `server.conf` seeded automatically by the image entrypoint. For an existing Suwayomi data directory, mount it at `/home/suwayomi/.local/share/Tachidesk` and keep your existing `server.conf`, database, downloads and backups (the mod adds `mod-state.json` and does not change upstream data formats).
 
 **Option C — Mount a built jar into the official image:**
 ```yaml
@@ -109,11 +111,11 @@ In this setup only the `.jar` is needed (with the existing Suwayomi config/datab
 ```bash
 git clone https://github.com/Skelomorph/Suwayomi-Server.git
 cd Suwayomi-Server
-./gradlew shadowJar
-# produces server/build/Suwayomi-Server-v<version>.jar (the shaded fat jar)
-# run the produced jar with your usual Suwayomi-Server config/data mounts
+./gradlew :server:shadowJar
+# produces the shaded fat jar: server/build/Suwayomi-Server-v<version>.jar
+# run it with your usual Suwayomi-Server config/data mounts (e.g. java -jar ...)
 ```
-Requires JDK 21.
+Requires JDK 21. Do not use the thin `server/build/libs/server-1.0.jar`; it omits dependencies.
 
 ### Configuration and optional hooks
 
@@ -122,11 +124,13 @@ Requires JDK 21.
   - `SUWAYOMI_ARCHIVE_URL` — base URL of the archive service (e.g. `http://172.22.0.1:4579`)
   - `SUWAYOMI_ARCHIVE_TOKEN` — optional `X-Archive-Token` header value
 - Compose pins the Docker network to `172.22.0.0/16` (gateway `172.22.0.1`) by default so host services such as an archive service can be reached at a stable gateway; override `SUWAYOMI_SUBNET`/`SUWAYOMI_GATEWAY` in `.env` if needed.
-- `./scripts/update.sh` performs a safe in-place update with config/data metadata backup and previous-image tagging for rollback. See [UPGRADING.md](UPGRADING.md) for the full same-fork and upstream-rebase upgrade procedure.
+- `./scripts/update.sh` performs a safe in-place update with config/data metadata backup and previous-image tagging for rollback. See [UPGRADING.md](UPGRADING.md) for the full same-fork and upstream-rebase upgrade procedure; release steps are in [RELEASING.md](RELEASING.md).
 
 ### Added server mod notes
 
 See [CHANGELOG-mod.md](CHANGELOG-mod.md) for the mod change history.
+
+> The remaining sections below document upstream Suwayomi-Server for reference. For this fork, use the install, configuration and upgrade sections above.
 
 Suwayomi is an independent Mihon (Tachiyomi) compatible software and is **not a Fork of** Mihon (Tachiyomi).
 

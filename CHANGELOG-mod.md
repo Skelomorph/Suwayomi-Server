@@ -3,7 +3,9 @@
 Unofficial community mod of [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server).
 Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 
-## Server Mod 1 (based on upstream `c10e0a66` / preview v2.4.2539)
+## Server Mod 1 — `v1.0.0-mod.1` (based on upstream `c10e0a66` / preview v2.4.2539)
+
+Docker image: `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.1` and `:latest`.
 
 ### New Features
 - **Mod REST API** (`/api/v1/mod`):
@@ -16,7 +18,7 @@ Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 - **Queue-friendly source errors**: chapter page fetch failures return HTTP 503 instead of 424 (`JavalinSetup.sourceFailed`), keeping client chapters queued/resumable.
 - **Comix UTF-8 WebView fix** (upstream PR #2623): `loadDataWithBaseURL` pages are UTF-8 with a BOM (`KcefHelper.utf8Document` / `KcefWebViewProvider`).
 - **Optional archive-first restore hook**: `archive/ArchiveBridge.kt` + `ChapterForDownload.asDownloadReady()` restore missing CBZs from an external archive service (`SUWAYOMI_ARCHIVE_URL` / `SUWAYOMI_ARCHIVE_TOKEN`) before hitting the online source; disabled when unset.
-- **Docker install toolkit**: multi-stage `Dockerfile` pinned to the matching official image, `docker-compose.yml` (default config mount, data volume, FlareSolverr, pinned network, optional archive env), default `config/server.conf`, self-seeding entrypoint, `.env.example`, and `scripts/install.sh` / `scripts/update.sh`.
+- **Docker install toolkit**: multi-stage `Dockerfile` pinned to the matching official image, `docker-compose.yml` (data volume, seeded default config, FlareSolverr service, pinned network, optional archive env), default `config/server.conf`, self-seeding entrypoint, `.env.example`, and `scripts/install.sh` / `scripts/update.sh`. (GHCR image: `ghcr.io/skelomorph/suwayomi-server`).
 - **Upgrade path**: `UPGRADING.md` documents same-fork updates, backup/rollback via `update.sh`, and upstream rebase + base-image digest updates.
 
 ### Behavior / API notes

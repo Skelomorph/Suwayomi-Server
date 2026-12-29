@@ -47,6 +47,8 @@ Data backups (`data/backups/*.tachibk`) are created by Suwayomi's scheduled back
    ```bash
    ./gradlew -Dorg.gradle.jvmargs=-Xmx4g -Pkotlin.compiler.execution.strategy=in-process :server:test --no-daemon
    ./gradlew -Dorg.gradle.jvmargs=-Xmx4g :server:shadowJar --no-daemon
+   # confirm the fat jar: server/build/Suwayomi-Server-v<version>.jar
+   # (never deploy the thin server/build/libs/server-1.0.jar)
    docker compose build
    ```
 5. **Deploy**

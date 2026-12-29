@@ -46,12 +46,14 @@ Follow this checklist for every server mod release.
 3. GitHub Actions `Publish Docker image` builds the multi-stage Dockerfile and pushes:
    - `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.N`
    - `ghcr.io/skelomorph/suwayomi-server:latest`
-   Verify the workflow succeeds and test the image if possible.
-4. Create a GitHub release for the tag and attach the built **fat jar**
-   (`Suwayomi-Server-Mod-1.0.jar`) plus any release notes; keep `config/server.conf`,
-   `docker-compose.yml`, `Dockerfile`, and `UPGRADING.md` in the repo.
-   Do not let upstream release workflows publish; they are restricted (`upstream-v*` only for
-   `CI Publish`, release triggers removed from `Docker Build Stable`/`Publish to WinGet`).
+   Verify the workflow succeeds and test the image if possible
+   (`docker manifest inspect ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.N`).
+4. Create a GitHub release for the tag (e.g. title `Suwayomi Server Mod v1.0.0-mod.N`) and attach
+   the built **fat jar** (`Suwayomi-Server-Mod-1.0.jar`) plus concise release notes; keep
+   `config/server.conf`, `docker-compose.yml`, `Dockerfile`, `UPGRADING.md` and `RELEASING.md`
+   in the repo. Do not let upstream release workflows publish; they are restricted
+   (`upstream-v*` only for `CI Publish`, release triggers removed from
+   `Docker Build Stable`/`Publish to WinGet`).
 5. Copy the fat jar and updated docs to
    `C:\Users\tylor\OpenCodeWork\HomeLab\artifacts\` and
    `Y:\Ventoy\Software Configs\AI\HomeLab\artifacts\`; verify SHA256.
