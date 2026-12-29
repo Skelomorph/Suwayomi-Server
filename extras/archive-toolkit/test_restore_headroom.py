@@ -24,6 +24,11 @@ class RestoreHeadroomTest(unittest.TestCase):
         os.environ["SUWAYOMI_ARCHIVE_STATE_LOCK"] = os.path.join(self.root, "state.lock")
         import archive_common as ac
 
+        # Each test gets fresh paths; module-level defaults were read on first import.
+        ac.DOWNLOADS = self.downloads
+        ac.RESTORED_FILE = self.restored
+        ac.METRICS_FILE = os.environ["SUWAYOMI_ARCHIVE_METRICS"]
+        ac.STATE_LOCK = os.environ["SUWAYOMI_ARCHIVE_STATE_LOCK"]
         self.ac = ac
 
     def tearDown(self):
