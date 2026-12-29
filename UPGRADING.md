@@ -1,14 +1,16 @@
 # Upgrading Suwayomi Server Mod
 
-Last updated: 2026-12-28 (fork release `v1.0.0-mod.1`).
+Last updated: 2026-12-29 (fork release `v1.0.0-mod.2`).
 
 This fork carries all server-side customizations in source (no post-build class splicing required):
 
-- Mod REST API: `ModController.kt` + `GlobalAPI.kt` (`/api/v1/mod/...`)
+- Mod REST API: `ModController.kt` + `ModDistribution.kt` + `GlobalAPI.kt` (`/api/v1/mod/...`, compatibility block, heartbeat/delta sync, distribution view)
 - Queue-visible downloads: `DownloadManager.kt` (`isChapterPending`), `ChapterType.kt` (`isDownloaded`)
 - Queue-friendly page errors: `JavalinSetup.kt` (`sourceFailed` -> 503 for chapter page fetches)
 - Comix UTF-8 fix (PR #2623): `AndroidCompat/.../KcefHelper.kt` + `KcefWebViewProvider.kt`
-- Optional archive-first hook: `archive/ArchiveBridge.kt` + `manga/impl/chapter/ChapterForDownload.kt`
+- Optional archive-first hook: `archive/ArchiveBridge.kt` + `manga/impl/chapter/ChapterForDownload.kt` (records telemetry)
+- Outbound transfer telemetry: `manga/controller/MangaController.kt` page responses
+- Optional host toolkit carry-over: `extras/archive-toolkit/` (sanitized archive service, restore headroom eviction, throttle, WebUI widget, regression test; see its README)
 
 ## Same-fork upgrade
 

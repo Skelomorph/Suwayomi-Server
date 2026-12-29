@@ -15,6 +15,7 @@ import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
 import suwayomi.tachidesk.manga.impl.Manga
 import suwayomi.tachidesk.manga.impl.Page
 import suwayomi.tachidesk.manga.impl.sync.KoreaderSyncService
+import suwayomi.tachidesk.mod.ModDistribution
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.JavalinSetup.future
 import suwayomi.tachidesk.server.JavalinSetup.getAttribute
@@ -89,6 +90,9 @@ object MangaController {
                     } else {
                         ctx.getAttribute(Attribute.TachideskUser).requireUser()
                     }
+                val startedNs = System.nanoTime()
+                val deviceId = ctx.header("X-Tsumiru-Device-Id")
+                val deviceName = ctx.header("X-Tsumiru-Device-Name")
                 ctx.future {
                     future {
                         Page.getPageImageServe(
@@ -99,10 +103,22 @@ object MangaController {
                             format = format,
                         )
                     }.thenApply {
+                        val bytes = it.first.use { stream -> stream.readBytes() }
                         ctx.header("content-type", it.second)
                         val httpCacheSeconds = 1.days.inWholeSeconds
                         ctx.header("cache-control", "max-age=$httpCacheSeconds")
-                        ctx.result(it.first)
+                        ctx.result(bytes)
+                        ModDistribution.recordPageServed(
+                            userId = userId,
+                            deviceId = deviceId,
+                            deviceName = deviceName,
+                            mangaId = mangaId,
+                            chapterIndex = chapterIndex,
+                            pageIndex = index,
+                            bytes = bytes.size.toLong(),
+                            durationMs = (System.nanoTime() - startedNs) / 1_000_000,
+                            ok = true,
+                        )
 
                         if (updateProgress == true) {
                             val chapterId = Chapter.updateChapterProgress(userId, mangaId, chapterIndex, pageNo = index)
@@ -110,6 +126,21 @@ object MangaController {
                             if (chapterId != -1) {
                                 KoreaderSyncService.schedulePushProgress(userId, chapterId)
                             }
+                        }
+                    }.whenComplete { _, error ->
+                        if (error != null) {
+                            ModDistribution.recordPageServed(
+                                userId = userId,
+                                deviceId = deviceId,
+                                deviceName = deviceName,
+                                mangaId = mangaId,
+                                chapterIndex = chapterIndex,
+                                pageIndex = index,
+                                bytes = 0,
+                                durationMs = (System.nanoTime() - startedNs) / 1_000_000,
+                                ok = false,
+                                error = error.message ?: error::class.java.simpleName,
+                            )
                         }
                     }
                 }

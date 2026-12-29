@@ -1,6 +1,6 @@
 # Suwayomi Server Mod Release Workflow
 
-Last updated: 2026-12-28 (for fork release `v1.0.0-mod.1`).
+Last updated: 2026-12-29 (for fork release `v1.0.0-mod.2`).
 
 Follow this checklist for every server mod release. Update the README **Fork tracking** table
 (fork release, Docker image tag, upstream baseline, docs updated date), `CHANGELOG-mod.md` heading
@@ -15,7 +15,9 @@ date, and the `Last updated` line in this file/`UPGRADING.md` on every release.
      - `DownloadManager.isChapterPending` + `ChapterType.isDownloaded`
      - `JavalinSetup.PATH_PAGE_PATTERN` 503 page-error mapping
      - `KcefHelper.utf8Document` + `KcefWebViewProvider` (PR #2623)
-     - `ModController.kt` + `GlobalAPI.kt` `/api/v1/mod` routes
+     - `ModController.kt` + `ModDistribution.kt` + `GlobalAPI.kt` `/api/v1/mod` routes
+     - `MangaController.pageRetrieve` distribution telemetry + `ArchiveBridge` restore telemetry
+   - Optional host toolkit: `extras/archive-toolkit/` (`python3 -m unittest test_restore_headroom.py -v` where `cryptography` is installed)
 2. Update `CHANGELOG-mod.md`, `README.md`, `UPGRADING.md` and default `config/server.conf` if needed.
 3. Run checks:
    ```bash
@@ -42,10 +44,12 @@ Do not push a release tag or publish assets until these checks pass for the exac
 - [ ] Fat jar (`server/build/Suwayomi-Server-v<version>.jar`) exists and contains the markers (`ArchiveBridge`, `ModController`, `DownloadManager.isChapterPending`, `ChapterType`, `JavalinSetup`, `kotlinx.coroutines.GlobalScope`). Never deploy the thin `server/build/libs/server-1.0.jar`.
 - [ ] Fresh-volume Docker runtime test: build image, start on a test port, confirm `data/server.conf` is seeded, `GET /` = 200, `GET /api/v1/mod/devices` = 200 with auth `NONE` (or 401 with auth enabled), no startup errors.
 - [ ] For a running server/homelab deployment: verify `/opt/suwayomi/data/webUI/index.html` includes `/throttle-widget.js`, `/throttle-status.json` returns raw stats JSON, and `/downloads` returns 200.
+- [ ] Distribution view check: `GET /api/v1/mod/distribution` returns `serverMod` + counters/recent events; `GET /api/v1/mod/devices?` (auth) shows compatibility block; open `/api/v1/mod/distribution?view=html` in a browser and verify the auto-refreshing page renders (pages/bytes/restore metrics + recent rows) without console errors.
+- [ ] Optional archive toolkit: run `python3 -m unittest test_restore_headroom.py -v` in `extras/archive-toolkit` where `cryptography` is available.
 
 ### Backward compatibility checks (mandatory for every server change/release)
 - [ ] **Replace-in-place compatibility:** upgrading from the previous Server Mod jar preserves existing data (`database.mv.db`, `server.conf`, downloads, backups, `mod-state.json`). New JSON/config fields must be additive with safe defaults; old `mod-state.json` must load unchanged.
-- [ ] **API compatibility:** existing `/api/v1/mod` endpoints keep accepting previous client payloads (missing fields default); new fields are optional/additive. Old clients (or clients without mod support) continue working against the new server, and the new client degrades gracefully against an older server.
+- [ ] **API compatibility:** existing `/api/v1/mod` endpoints keep accepting previous client payloads (missing fields default); new fields are optional/additive. Old clients (or clients without mod support) continue working against the new server, and the new client degrades gracefully against an older server. Verify `serverMod`, heartbeat-only lists preservation, old full-list payload, and `DELETE` device route.
 - [ ] **Config/toolkit compatibility:** existing `server.conf` keys and default behavior remain valid; Docker upgrades keep `data/` and `server.conf`; `scripts/update.sh` preserves data and previous image tag for rollback. Never require destructive DB/config changes in a minor release.
 - [ ] **Jar/upstream compatibility:** replacing the patched startup jar in the pinned image still boots, passes guard markers/SHA checks, and preserves queue/library/archive state; record any upstream image digest change explicitly in `UPGRADING.md`/release notes.
 - [ ] If a breaking change is unavoidable, bump the mod release major/minor appropriately, provide migration or fallback handling, and document it in `CHANGELOG-mod.md` and `UPGRADING.md`.
@@ -81,44 +85,28 @@ Do not push a release tag or publish assets until these checks pass for the exac
    Verify the workflow succeeds and test the image if possible
    (`docker manifest inspect ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.N`).
 4. Create a GitHub release for the tag (e.g. title `Suwayomi Server Mod v1.0.0-mod.N`) and attach
-   the built **fat jar** (`Suwayomi-Server-Mod-1.0.jar`) plus concise release notes; keep
+   the built **fat jar** (e.g. `Suwayomi-Server-Mod-2.jar`) plus concise release notes; keep
    `config/server.conf`, `docker-compose.yml`, `Dockerfile`, `UPGRADING.md` and `RELEASING.md`
    in the repo. Do not let upstream release workflows publish; they are restricted
    (`upstream-v*` only for `CI Publish`, release triggers removed from
    `Docker Build Stable`/`Publish to WinGet`).
-5. Copy the fat jar and updated docs to
-   `C:\Users\tylor\OpenCodeWork\HomeLab\artifacts\` and
-   `Y:\Ventoy\Software Configs\AI\HomeLab\artifacts\`; verify SHA256.
+5. Copy the fat jar and updated docs to your private deployment artifacts folder (outside this repo)
+   and verify SHA256.
 
-## 4. Homelab deployment (nc-new)
+## 4. Private deployment verification (generic)
 
-1. Pre-flight/backup:
-   ```bash
-   cd /opt/suwayomi
-   STAMP=$(date -u +%Y%m%d-%H%M%S)
-   sudo cp -a docker-compose.yml docker-compose.yml.bak-$STAMP
-   sudo cp -a patched/tachidesk_latest.jar patched/tachidesk_latest.jar.pre-$STAMP
-   sudo cp -a guard.expected.json guard.expected.json.bak-$STAMP
-   ```
-2. Upload fat jar to `/tmp/suwayomi-mod.jar`; record `sha256sum`.
-3. Stop service, install jar, update guard:
-   ```bash
-   sudo docker compose stop suwayomi
-   sudo install -m 644 /tmp/suwayomi-mod.jar /opt/suwayomi/patched/tachidesk_latest.jar
-   # update guard.expected.json jar_sha256 to the new hash (keep jar_path/mount_target/markers),
-   # chmod 600; remove /opt/suwayomi/guard.blocked after fixing
-   sudo docker compose up -d --force-recreate suwayomi
-   ```
+Private deployments may have their own jar mount, guard script and reverse proxy; verify generically:
+
+1. Pre-flight/backup the existing jar, compose/config and any guard expectation.
+2. Upload the fat jar; record `sha256sum`.
+3. Stop service, install jar, update guard expectation if present, recreate the container.
 4. Verify:
-   - `web 200` at `http://192.168.0.15:4567/`
-   - host and `docker exec suwayomi sha256sum /home/suwayomi/startup/tachidesk_latest.jar` match
-   - `sudo python3 /opt/suwayomi/archive/suwayomi_guard.py` returns 0
-   - `curl http://172.22.0.1:4579/health` returns 200
-   - `curl -o /dev/null -w '%{http_code}' http://192.168.0.15:4567/api/v1/mod/devices` returns 401
-     with UI_LOGIN (or 200 with NONE)
-5. Record the restart/update in HomeLab `docs/status-notes.js` (exact monitor name
-   `Suwayomi WebUI`) and `docs/changelog.md`, publish with `scripts/publish-status-changelog.ps1`
-   (`VERIFY PASS`), and copy both files to Y: if sync does not push automatically.
+   - WebUI returns `200` at `http://<server-host>:<port>/`
+   - host and container jar SHA256 match
+   - optional guard check returns 0 and archive `/health` returns 200
+   - `curl -o /dev/null -w '%{http_code}' http://<server-host>:<port>/api/v1/mod/devices` returns
+     401 with UI_LOGIN (or 200 with auth NONE)
+5. Record maintenance/restarts in your private status changelog and backup share if you maintain one.
 
 ## 5. Rollback
 - Stop container, restore `docker-compose.yml.bak-*`, `tachidesk_latest.jar.pre-*`,

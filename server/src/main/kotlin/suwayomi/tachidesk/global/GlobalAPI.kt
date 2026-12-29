@@ -7,6 +7,7 @@ package suwayomi.tachidesk.global
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import io.javalin.apibuilder.ApiBuilder.delete
 import io.javalin.apibuilder.ApiBuilder.get
 import io.javalin.apibuilder.ApiBuilder.path
 import io.javalin.apibuilder.ApiBuilder.post
@@ -26,10 +27,12 @@ object GlobalAPI {
         }
         path("mod") {
             post("report", ModController::report)
+            get("distribution", ModController::distribution)
             path("devices") {
                 get("", ModController::devices)
                 post("{deviceId}/sync", ModController::syncDevice)
                 post("{deviceId}/storage", ModController::storage)
+                delete("{deviceId}", ModController::deleteDevice)
             }
         }
     }

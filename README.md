@@ -52,8 +52,8 @@ Inherited Suwayomi-Server features include Mihon/Tachiyomi extension support, so
 
 | Tracking | Value |
 | --- | --- |
-| Fork release | `v1.0.0-mod.1.1` |
-| Docker image | `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.1` (`:latest`) |
+| Fork release | `v1.0.0-mod.2` |
+| Docker image | `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.2` (`:latest`) |
 | Upstream baseline | `Suwayomi/Suwayomi-Server` `master` @ `c10e0a66` (preview `v2.4.2539`, 2026-12-22) |
 | Fork docs updated | 2026-12-29 |
 | Changelog | [CHANGELOG-mod.md](CHANGELOG-mod.md) |
@@ -62,10 +62,15 @@ Inherited Suwayomi-Server features include Mihon/Tachiyomi extension support, so
 
 - **Mod REST API** under `/api/v1/mod`:
   - `POST /api/v1/mod/report` — record a client failure report (`deviceId`, `mangaId`, `chapterId`, `kind`, `message`, `retry`) and optionally trigger a server-side retry by re-enqueueing the chapter through `DownloadManager`.
-  - `POST /api/v1/mod/devices/{deviceId}/sync` — report a device's downloaded/failed chapter IDs, storage usage and per-series keep rules (`keepRules`); returns known devices plus merged downloaded/failed chapter IDs and `mergedKeepRules` for cross-device sync.
+  - `POST /api/v1/mod/devices/{deviceId}/sync` — report a device's downloaded/failed/queued/downloading chapter IDs, current chapter progress, storage usage/free, client version, state hash and per-series keep rules (`keepRules`); returns known devices, `serverMod` compatibility, merged downloaded/failed/keep-rule state, `userRevision`. Nullable lists + `stateHash` support heartbeat-only syncs; old clients send full lists unchanged.
   - `POST /api/v1/mod/devices/{deviceId}/storage` — report per-device storage usage.
-  - `GET /api/v1/mod/devices` — list known devices and merged chapter/keep-rule state for the authenticated user.
+  - `DELETE /api/v1/mod/devices/{deviceId}` — remove a stale device record.
+  - `GET /api/v1/mod/devices` — list known devices (online/revision/progress/storage) and merged chapter/keep-rule state for the authenticated user.
+  - `GET /api/v1/mod/distribution` — JSON activity snapshot; `?view=html` renders the auto-refreshing **Suwayomi Mod Distribution** page showing pages/bytes sent, errors, archive restores and recent per-device transfers.
   - State is stored per user in `mod-state.json` in the server data directory; endpoints reuse the server's existing authentication (UI login bearer / simple login cookie / basic auth).
+- **Compatibility handshake**: responses include `serverMod` (`version`, `serverVersion`, `apiVersion`, `capabilities`); clients show compatibility and gate optional features. Additive fields keep older clients working.
+- **Distribution attribution**: clients may send `X-Tsumiru-Device-Id` / `X-Tsumiru-Device-Name` headers on mod API and page requests; the distribution view uses them to attribute transfers without logging secrets.
+- **Optional archive toolkit** (`extras/archive-toolkit/`): sanitized archive service/throttle/WebUI widget scripts plus restore-cache headroom eviction (`ensure_restore_headroom`, 512 MiB reserve) and a headroom regression test. Host-only secrets/backups/guard wiring stay outside the repository; see `extras/archive-toolkit/README.md`.
 - **Queue-visible chapter state** (`DownloadManager.isChapterPending`, `ChapterType.isDownloaded`): chapters queued/downloading on the server appear available so Tsumiru on-device downloads fetch pages immediately instead of timing out while waiting for the server queue.
 - **Queue-friendly source errors**: chapter page fetches that fail on the upstream source return HTTP 503 instead of 424, so clients keep chapters queued/resumable instead of marking them Failed.
 - **Comix UTF-8 WebView fix** (upstream PR #2623): `loadDataWithBaseURL` pages are served as UTF-8 with a BOM so extensions like Comix can read their signing key.

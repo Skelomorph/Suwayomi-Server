@@ -19,6 +19,7 @@ import org.koin.core.context.startKoin
 import org.koin.core.context.stopKoin
 import org.koin.dsl.module
 import suwayomi.tachidesk.global.controller.ModController
+import suwayomi.tachidesk.mod.ModDistribution
 import suwayomi.tachidesk.server.ApplicationDirs
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.user.UserType
@@ -52,9 +53,11 @@ class ModControllerTest {
                         ctx.attribute(Attribute.TachideskUser.name, UserType.Admin(1))
                     }
                     config.routes.post("/api/v1/mod/report", ModController::report)
+                    config.routes.get("/api/v1/mod/distribution", ModController::distribution)
                     config.routes.get("/api/v1/mod/devices", ModController::devices)
                     config.routes.post("/api/v1/mod/devices/{deviceId}/sync", ModController::syncDevice)
                     config.routes.post("/api/v1/mod/devices/{deviceId}/storage", ModController::storage)
+                    config.routes.delete("/api/v1/mod/devices/{deviceId}", ModController::deleteDevice)
                 }.start("127.0.0.1", 0)
     }
 
@@ -91,6 +94,9 @@ class ModControllerTest {
         assertTrue(syncBody.contains("\"deviceId\":\"phone-1\""))
         assertTrue(syncBody.contains("\"downloadedChapterIds\":[1,2,3]"))
         assertTrue(syncBody.contains("\"mergedDownloadedChapterIds\":[1,2,3]"))
+        assertTrue(syncBody.contains("\"serverMod\""))
+        assertTrue(syncBody.contains("\"apiVersion\":2"))
+        assertTrue(syncBody.contains("\"deltaSync\""))
 
         val (storageCode, storageBody) =
             post(
@@ -153,6 +159,61 @@ class ModControllerTest {
         assertEquals(200, listCode)
         assertTrue(listBody.contains("\"mergedKeepRules\""))
         assertTrue(listBody.contains("\"mangaId\":11"))
+    }
+
+    @Test
+    fun `heartbeat fields and delta heartbeat preserve previous chapter lists`() {
+        val (firstCode, firstBody) =
+            post(
+                "/api/v1/mod/devices/phone-1/sync",
+                """{"name":"Phone","downloadedChapterIds":[1,2,3],"failedChapterIds":[9],"stateHash":"hash-a","clientVersion":"1.8.0-mod.2.2","queuedChapterIds":[4,5],"downloadingChapterIds":[6],"currentChapterId":6,"currentChapterName":"Chapter 6","currentProgress":0.5,"storageUsedBytes":100,"storageTotalBytes":1000,"storageFreeBytes":900}""",
+            )
+        assertEquals(200, firstCode)
+        assertTrue(firstBody.contains("\"clientVersion\":\"1.8.0-mod.2.2\""))
+        assertTrue(firstBody.contains("\"currentProgress\":0.5"))
+        assertTrue(firstBody.contains("\"queuedChapterIds\":[4,5]"))
+        assertTrue(firstBody.contains("\"downloadingChapterIds\":[6]"))
+        assertTrue(firstBody.contains("\"revision\":1"))
+
+        // Heartbeat-only: omit lists, keep same stateHash and progress updates.
+        val (secondCode, secondBody) =
+            post(
+                "/api/v1/mod/devices/phone-1/sync",
+                """{"name":"Phone","stateHash":"hash-a","currentProgress":0.75,"downloadedChapterIds":null,"failedChapterIds":null}""",
+            )
+        assertEquals(200, secondCode)
+        assertTrue(secondBody.contains("\"downloadedChapterIds\":[1,2,3]"))
+        assertTrue(secondBody.contains("\"failedChapterIds\":[9]"))
+        assertTrue(secondBody.contains("\"currentProgress\":0.75"))
+        assertTrue(secondBody.contains("\"revision\":2"))
+
+        // Old client payload still replaces lists and omits new fields safely.
+        val (oldCode, oldBody) =
+            post("/api/v1/mod/devices/phone-1/sync", """{"name":"Phone","downloadedChapterIds":[7]}""")
+        assertEquals(200, oldCode)
+        assertTrue(oldBody.contains("\"downloadedChapterIds\":[7]"))
+        assertTrue(oldBody.contains("\"mergedDownloadedChapterIds\":[7]"))
+    }
+
+    @Test
+    fun `distribution endpoint exposes bounded activity`() {
+        ModDistribution.recordPageServed(
+            userId = 1,
+            deviceId = "phone-1",
+            deviceName = "Phone",
+            mangaId = 10,
+            chapterIndex = 2,
+            pageIndex = 0,
+            bytes = 1234,
+            durationMs = 12,
+            ok = true,
+        )
+        val (code, body) = get("/api/v1/mod/distribution")
+        assertEquals(200, code)
+        assertTrue(body.contains("\"pagesServed\":1"))
+        assertTrue(body.contains("\"bytesServed\":1234"))
+        assertTrue(body.contains("\"deviceName\":\"Phone\""))
+        assertTrue(body.contains("\"serverMod\""))
     }
 
     @Test

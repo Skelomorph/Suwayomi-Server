@@ -3,6 +3,23 @@
 Unofficial community mod of [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server).
 Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 
+## Server Mod 2 — `v1.0.0-mod.2` — 2026-12-29
+
+### New Features
+- **Compatibility handshake**: `/api/v1/mod` device responses now include a `serverMod` block (`version`, `serverVersion`, `apiVersion: 2`, `capabilities`: devices, reports, storage, keepRules, heartbeat, deltaSync, deviceProgress, distribution). Clients can display compatibility and gate features; old clients ignore the extra fields.
+- **Progress heartbeat & delta sync**: device sync accepts optional `clientVersion`, `stateHash`, `queuedChapterIds`, `downloadingChapterIds`, `currentChapterId/Name/Progress`; nullable downloaded/failed lists allow lightweight heartbeat-only syncs while preserving previous lists (new clients only omit lists after the server advertises `deltaSync`). Device state adds `revision`, `online`, client version and progress; user state adds `revision`. `DELETE /api/v1/mod/devices/{deviceId}` removes stale device records.
+- **Distribution activity telemetry + page**: outbound page serving (`MangaController.pageRetrieve`) and archive restore attempts (`ArchiveBridge`) are recorded in a bounded ring buffer/counters; `GET /api/v1/mod/distribution` returns JSON and `?view=html` renders an auto-refreshing **Suwayomi Mod Distribution** page (per-device attribution via `X-Tsumiru-Device-Id` / `X-Tsumiru-Device-Name` headers, bytes, duration, errors, archive restore outcomes).
+- **Optional archive toolkit carry-over** (`extras/archive-toolkit/`): sanitized archive service/common/download/restore/verify scripts, throttle + Downloads WebUI widget, and a standard-library headroom regression test. Includes restore-cache headroom eviction (`ensure_restore_headroom`: evict oldest restored-only cache copies to keep a 512 MiB reserve, 503 on insufficient space) so distribution is not blocked by a full downloads volume; fresh/downloading files are never evicted.
+- `ModControllerTest` expanded for compatibility block, heartbeat/delta payloads, old-client full lists, and distribution activity.
+
+### Compatibility
+| Server mod | Client mod | Behavior |
+| --- | --- | --- |
+| 2 (API 2) | 3.0 (API 2) | Full: compatibility block, heartbeat/delta, progress, distribution attribution |
+| 2 (API 2) | 2.1/2.2 | Full legacy device/keep-rule sync (full lists) |
+| 1.1 | 3.0 | Devices/keep-rule sync via legacy `mergedKeepRules`; delta/heartbeat disabled safely |
+| 1.0 / stock | 3.0 | Devices-only legacy or quiet unavailable; app stays usable |
+
 ## Server Mod 1.1 — `v1.0.0-mod.1.1` — 2026-12-29
 
 ### Bug Fixes
