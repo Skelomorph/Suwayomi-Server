@@ -92,7 +92,23 @@ object MangaController {
                     }
                 val startedNs = System.nanoTime()
                 val deviceId = ctx.header("X-Tsumiru-Device-Id")
-                val deviceName = ctx.header("X-Tsumiru-Device-Name")
+                val userAgent = ctx.header("User-Agent") ?: ""
+                val deviceName =
+                    ctx.header("X-Tsumiru-Device-Name")
+                        ?: when {
+                            userAgent.contains("Mozilla", ignoreCase = true) -> "WebUI / browser"
+                            userAgent.isNotBlank() -> "Client (no device header)"
+                            else -> "Unknown client"
+                        }
+                val transferId =
+                    ModDistribution.beginPage(
+                        userId = userId,
+                        deviceId = deviceId,
+                        deviceName = deviceName,
+                        mangaId = mangaId,
+                        chapterIndex = chapterIndex,
+                        pageIndex = index,
+                    )
                 ctx.future {
                     future {
                         Page.getPageImageServe(
@@ -108,13 +124,8 @@ object MangaController {
                         val httpCacheSeconds = 1.days.inWholeSeconds
                         ctx.header("cache-control", "max-age=$httpCacheSeconds")
                         ctx.result(bytes)
-                        ModDistribution.recordPageServed(
-                            userId = userId,
-                            deviceId = deviceId,
-                            deviceName = deviceName,
-                            mangaId = mangaId,
-                            chapterIndex = chapterIndex,
-                            pageIndex = index,
+                        ModDistribution.finishPage(
+                            transferId = transferId,
                             bytes = bytes.size.toLong(),
                             durationMs = (System.nanoTime() - startedNs) / 1_000_000,
                             ok = true,
@@ -129,13 +140,8 @@ object MangaController {
                         }
                     }.whenComplete { _, error ->
                         if (error != null) {
-                            ModDistribution.recordPageServed(
-                                userId = userId,
-                                deviceId = deviceId,
-                                deviceName = deviceName,
-                                mangaId = mangaId,
-                                chapterIndex = chapterIndex,
-                                pageIndex = index,
+                            ModDistribution.finishPage(
+                                transferId = transferId,
                                 bytes = 0,
                                 durationMs = (System.nanoTime() - startedNs) / 1_000_000,
                                 ok = false,

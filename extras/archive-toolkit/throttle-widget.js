@@ -205,6 +205,462 @@
     return h + "h " + String(m % 60).padStart(2, "0") + "m ago";
   }
 
+  var distToken = null;
+  var distTimer = null;
+  var distData = null;
+  var distError = null;
+  var distLoading = false;
+  var distLastFetch = 0;
+  var distOverlay = null;
+  var distRefs = {};
+  var distTheme = null;
+
+  function parseStoredToken(raw) {
+    if (!raw) return null;
+    try {
+      var v = JSON.parse(raw);
+      if (typeof v === "string") return v;
+      if (v && typeof v.value === "string") return v.value;
+      if (v && typeof v.token === "string") return v.token;
+    } catch (e) {}
+    return String(raw);
+  }
+
+  function storedRefreshToken() {
+    try {
+      return (
+        parseStoredToken(localStorage.getItem("suwayomi_webui__auth-refresh-token")) ||
+        parseStoredToken(localStorage.getItem("auth-refresh-token"))
+      );
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function refreshAccessToken() {
+    var refresh = storedRefreshToken();
+    if (!refresh) return Promise.resolve(null);
+    return fetch("/api/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "mutation($t:String!){refreshToken(input:{refreshToken:$t}){accessToken}}",
+        variables: { t: refresh },
+      }),
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (j) {
+        var tok = j && j.data && j.data.refreshToken && j.data.refreshToken.accessToken;
+        if (tok) distToken = tok;
+        return tok || null;
+      })
+      .catch(function () { return null; });
+  }
+
+  function distFetchJson(path, forceToken) {
+    var run = function () {
+      var headers = {};
+      if (distToken) headers.Authorization = "Bearer " + distToken;
+      return fetch(path, { headers: headers, cache: "no-store" });
+    };
+    var ensureToken = function () {
+      if (forceToken) return refreshAccessToken();
+      if (distToken) return Promise.resolve(distToken);
+      if (storedRefreshToken()) return refreshAccessToken();
+      return Promise.resolve(null);
+    };
+    return ensureToken()
+      .then(function () { return run(); })
+      .then(function (r) {
+        if (r.status === 401 && !forceToken) {
+          return refreshAccessToken().then(function () { return run(); });
+        }
+        return r;
+      })
+      .then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      });
+  }
+
+  function distBytes(n) {
+    n = Number(n) || 0;
+    if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GiB";
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + " MiB";
+    if (n >= 1024) return (n / 1024).toFixed(1) + " KiB";
+    return n + " B";
+  }
+
+  function distFmtTime(iso) {
+    try {
+      var d = new Date(iso);
+      return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit", hour12: false });
+    } catch (e) { return String(iso || ""); }
+  }
+
+  function distAgo(ms) {
+    ms = Math.max(0, Number(ms) || 0);
+    if (ms < 1000) return Math.round(ms) + " ms";
+    if (ms < 60000) return (ms / 1000).toFixed(1) + " s";
+    return Math.floor(ms / 60000) + "m " + String(Math.floor((ms % 60000) / 1000)).padStart(2, "0") + "s";
+  }
+
+  function distThemeColors() {
+    var bodyCs = getComputedStyle(document.body);
+    var bg = parseRgb(bodyCs.backgroundColor) || [12, 14, 22];
+    var fg = parseRgb(bodyCs.color) || [235, 238, 245];
+    var dark = luminance(bg) < 128;
+    var accent = null;
+    var candidates = [".MuiTab-root[aria-selected=\"true\"]", ".MuiButton-containedPrimary", ".MuiLinearProgress-bar"];
+    for (var i = 0; i < candidates.length && !accent; i++) {
+      var el = document.querySelector(candidates[i]);
+      if (el) {
+        var c = parseRgb(getComputedStyle(el).backgroundColor);
+        if (c && !(c[0] === 0 && c[1] === 0 && c[2] === 0)) accent = "rgb(" + c.join(",") + ")";
+      }
+    }
+    if (!accent) accent = dark ? "#7c8cff" : "#4f46e5";
+    return {
+      bg: "rgb(" + bg.join(",") + ")",
+      card: mixRgb(bg, dark ? [255, 255, 255] : [0, 0, 0], dark ? 0.07 : 0.04),
+      fg: "rgb(" + fg.join(",") + ")",
+      muted: dark ? "rgba(255,255,255,.64)" : "rgba(0,0,0,.62)",
+      border: dark ? "rgba(255,255,255,.11)" : "rgba(0,0,0,.13)",
+      tile: dark ? "rgba(255,255,255,.035)" : "rgba(0,0,0,.03)",
+      accent: accent,
+      ok: dark ? "#4ade80" : "#15803d",
+      warn: dark ? "#fbbf24" : "#b45309",
+      bad: dark ? "#f87171" : "#b91c1c",
+    };
+  }
+
+  function distInjectStyle() {
+    if (document.getElementById("suwayomi-mod-dist-style")) return;
+    var style = document.createElement("style");
+    style.id = "suwayomi-mod-dist-style";
+    style.textContent =
+      "#suwayomi-mod-dist-overlay{position:fixed;top:0;right:0;bottom:0;left:0;z-index:1400;" +
+        "background:var(--sd-bg);color:var(--sd-fg);overflow:auto;padding:22px 28px 40px 28px;box-sizing:border-box;" +
+        "font-family:system-ui,Segoe UI,Roboto,sans-serif;line-height:1.4;}" +
+      "#suwayomi-mod-dist-overlay *{box-sizing:border-box;}" +
+      "#suwayomi-mod-dist-overlay .sd-head{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-bottom:18px;}" +
+      "#suwayomi-mod-dist-overlay h2{margin:0;font-size:24px;font-weight:600;letter-spacing:.01em;}" +
+      "#suwayomi-mod-dist-overlay .sd-sub{color:var(--sd-muted);font-size:13px;margin-top:4px;}" +
+      "#suwayomi-mod-dist-overlay .sd-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}" +
+      "#suwayomi-mod-dist-overlay button{background:var(--sd-tile);color:var(--sd-fg);border:1px solid var(--sd-border);" +
+        "border-radius:7px;padding:7px 13px;font:inherit;font-size:13px;cursor:pointer;}" +
+      "#suwayomi-mod-dist-overlay button:hover{border-color:var(--sd-accent);}" +
+      "#suwayomi-mod-dist-overlay button.sd-primary{background:var(--sd-accent);border-color:var(--sd-accent);color:#fff;}" +
+      "#suwayomi-mod-dist-overlay .sd-meta{color:var(--sd-muted);font-size:12px;}" +
+      "#suwayomi-mod-dist-overlay .sd-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:18px;}" +
+      "#suwayomi-mod-dist-overlay .sd-card{background:var(--sd-card);border:1px solid var(--sd-border);border-radius:9px;padding:11px 14px;min-width:0;}" +
+      "#suwayomi-mod-dist-overlay .sd-label{font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--sd-muted);font-weight:600;}" +
+      "#suwayomi-mod-dist-overlay .sd-value{font-size:24px;font-weight:600;margin-top:3px;font-variant-numeric:tabular-nums;}" +
+      "#suwayomi-mod-dist-overlay .sd-section{font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--sd-muted);margin:18px 0 8px;}" +
+      "#suwayomi-mod-dist-overlay .sd-devices{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;}" +
+      "#suwayomi-mod-dist-overlay .sd-device{background:var(--sd-card);border:1px solid var(--sd-border);border-radius:9px;padding:12px 14px;}" +
+      "#suwayomi-mod-dist-overlay .sd-device-head{display:flex;justify-content:space-between;gap:8px;align-items:center;}" +
+      "#suwayomi-mod-dist-overlay .sd-device-name{font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}" +
+      "#suwayomi-mod-dist-overlay .sd-chip{font-size:10.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--sd-tile);color:var(--sd-muted);white-space:nowrap;}" +
+      "#suwayomi-mod-dist-overlay .sd-chip.ok{color:var(--sd-ok);} .sd-chip.bad{color:var(--sd-bad);} .sd-chip.warn{color:var(--sd-warn);}" +
+      "#suwayomi-mod-dist-overlay .sd-device-line{font-size:12px;color:var(--sd-muted);margin-top:5px;overflow-wrap:anywhere;}" +
+      "#suwayomi-mod-dist-overlay .sd-bar{height:5px;border-radius:3px;background:var(--sd-tile);margin-top:7px;overflow:hidden;}" +
+      "#suwayomi-mod-dist-overlay .sd-fill{height:100%;background:var(--sd-accent);border-radius:3px;}" +
+      "#suwayomi-mod-dist-overlay .sd-table-wrap{background:var(--sd-card);border:1px solid var(--sd-border);border-radius:9px;overflow:auto;}" +
+      "#suwayomi-mod-dist-overlay table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:760px;}" +
+      "#suwayomi-mod-dist-overlay th{position:sticky;top:0;background:var(--sd-card);text-align:left;padding:8px 10px;color:var(--sd-muted);font-weight:600;border-bottom:1px solid var(--sd-border);white-space:nowrap;}" +
+      "#suwayomi-mod-dist-overlay td{padding:7px 10px;border-bottom:1px solid var(--sd-border);white-space:nowrap;}" +
+      "#suwayomi-mod-dist-overlay tr:last-child td{border-bottom:none;}" +
+      "#suwayomi-mod-dist-overlay .sd-num{font-variant-numeric:tabular-nums;text-align:right;}" +
+      "#suwayomi-mod-dist-overlay .sd-ok{color:var(--sd-ok);} #suwayomi-mod-dist-overlay .sd-bad{color:var(--sd-bad);} #suwayomi-mod-dist-overlay .sd-warn{color:var(--sd-warn);}" +
+      "#suwayomi-mod-dist-overlay .sd-empty{color:var(--sd-muted);font-size:13px;padding:14px;}" +
+      "#suwayomi-mod-dist-overlay .sd-note{color:var(--sd-muted);font-size:11.5px;margin-top:8px;}" +
+      "@media(max-width:760px){#suwayomi-mod-dist-overlay{left:0 !important;padding:14px;}}";
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function distBuildOverlay() {
+    distInjectStyle();
+    var el = document.createElement("section");
+    el.id = "suwayomi-mod-dist-overlay";
+    el.setAttribute("role", "region");
+    el.setAttribute("aria-label", "Distribution — transfers to devices");
+    el.innerHTML =
+      '<div class="sd-head">' +
+        '<div><h2>Distribution</h2><div class="sd-sub">Live page transfers and device sync activity from this server</div></div>' +
+        '<div class="sd-actions"><span class="sd-meta" data-d="meta">Loading…</span>' +
+        '<button data-d="close">Close</button><button class="sd-primary" data-d="refresh">Refresh</button></div>' +
+      '</div>' +
+      '<div class="sd-cards" data-d="cards"></div>' +
+      '<div class="sd-section">Devices</div>' +
+      '<div class="sd-devices" data-d="devices"></div>' +
+      '<div class="sd-section">Active page transfers</div>' +
+      '<div class="sd-table-wrap"><table><thead><tr><th>Started</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Elapsed</th></tr></thead><tbody data-d="active"></tbody></table></div>' +
+      '<div class="sd-section">Recent sends &amp; archive activity</div>' +
+      '<div class="sd-table-wrap"><table><thead><tr><th>Time</th><th>Kind</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Status</th><th>Bytes</th><th>Duration</th><th>Detail</th></tr></thead><tbody data-d="recent"></tbody></table></div>' +
+      '<div class="sd-note">Archive restores with no device belong to the server download queue; page sends show the requesting device from Tsumiru Mod clients.</div>';
+    distRefs = {};
+    Array.prototype.forEach.call(el.querySelectorAll("[data-d]"), function (n) {
+      distRefs[n.getAttribute("data-d")] = n;
+    });
+    distRefs.refresh.addEventListener("click", function () { distLoad(true); });
+    distRefs.close.addEventListener("click", closeDistributionPage);
+    return el;
+  }
+
+  function distFmtDevice(e) {
+    var name = e.deviceName || e.deviceId;
+    if (name) return name;
+    if (e.kind === "archive_restore") return "Server queue";
+    return "Unknown device";
+  }
+
+  function distStatusClass(status) {
+    if (status === "served" || status === "restored" || status === "ok") return "sd-ok";
+    if (status === "not_archived") return "sd-warn";
+    return "sd-bad";
+  }
+
+  function distRender() {
+    if (!distOverlay || !distOverlay.isConnected) return;
+    var c = distTheme || distThemeColors();
+    distOverlay.style.setProperty("--sd-bg", c.bg);
+    distOverlay.style.setProperty("--sd-card", c.card);
+    distOverlay.style.setProperty("--sd-fg", c.fg);
+    distOverlay.style.setProperty("--sd-muted", c.muted);
+    distOverlay.style.setProperty("--sd-border", c.border);
+    distOverlay.style.setProperty("--sd-tile", c.tile);
+    distOverlay.style.setProperty("--sd-accent", c.accent);
+    distOverlay.style.setProperty("--sd-ok", c.ok);
+    distOverlay.style.setProperty("--sd-warn", c.warn);
+    distOverlay.style.setProperty("--sd-bad", c.bad);
+    if (!distData) {
+      distRefs.meta.textContent = distLoading ? "Loading…" : (distError || "Waiting for data…");
+      return;
+    }
+    var d = distData.distribution || {};
+    var counters = d.counters || {};
+    var devices = distData.devices || [];
+    var active = d.active || [];
+    var recent = (d.recent || []).slice().reverse();
+    var online = devices.filter(function (x) { return x.online === true; }).length;
+    distRefs.meta.textContent = (distError ? "Refresh error: " + distError + " · " : "") +
+      "Updated " + distFmtTime(d.serverTime || new Date().toISOString());
+    var cards = [
+      ["Active transfers", counters.activeTransfers || active.length || 0],
+      ["Devices online", online + " / " + devices.length],
+      ["Pages served", fmtInt(counters.pagesServed)],
+      ["Data served", distBytes(counters.bytesServed)],
+      ["Page errors", fmtInt(counters.pageErrors)],
+      ["Archive restores", fmtInt(counters.archiveRestores)],
+      ["Archive misses", fmtInt(counters.archiveRestoreMisses)],
+      ["Restore errors", fmtInt(counters.archiveRestoreErrors)],
+    ];
+    while (distRefs.cards.firstChild) distRefs.cards.removeChild(distRefs.cards.firstChild);
+    cards.forEach(function (kv) {
+      var card = document.createElement("div");
+      card.className = "sd-card";
+      var l = document.createElement("div");
+      l.className = "sd-label";
+      l.textContent = kv[0];
+      var v = document.createElement("div");
+      v.className = "sd-value";
+      v.textContent = String(kv[1]);
+      card.appendChild(l); card.appendChild(v); distRefs.cards.appendChild(card);
+    });
+    // Devices
+    while (distRefs.devices.firstChild) distRefs.devices.removeChild(distRefs.devices.firstChild);
+    if (!devices.length) {
+      var emptyD = document.createElement("div");
+      emptyD.className = "sd-empty";
+      emptyD.textContent = "No devices have synced their state yet.";
+      distRefs.devices.appendChild(emptyD);
+    }
+    devices.forEach(function (dev) {
+      var box = document.createElement("div");
+      box.className = "sd-device";
+      var head = document.createElement("div");
+      head.className = "sd-device-head";
+      var nm = document.createElement("div");
+      nm.className = "sd-device-name";
+      nm.textContent = dev.name || "Device";
+      var chip = document.createElement("span");
+      chip.className = "sd-chip " + (dev.online === true ? "ok" : "bad");
+      chip.textContent = dev.online === true ? "Online" : "Offline";
+      head.appendChild(nm); head.appendChild(chip); box.appendChild(head);
+      var lines = [];
+      lines.push("Downloaded " + fmtInt((dev.downloadedChapterIds || []).length) +
+        " · Queued " + fmtInt((dev.queuedChapterIds || []).length) +
+        " · Downloading " + fmtInt((dev.downloadingChapterIds || []).length) +
+        " · Failed " + fmtInt((dev.failedChapterIds || []).length));
+      if (dev.currentChapterName) {
+        var pct = typeof dev.currentProgress === "number" ? " (" + Math.round(dev.currentProgress * 100) + "%)" : "";
+        lines.push("Current: " + dev.currentChapterName + pct);
+      }
+      if (typeof dev.storageUsedBytes === "number") {
+        lines.push("Storage: " + distBytes(dev.storageUsedBytes) +
+          (typeof dev.storageFreeBytes === "number" ? " used · " + distBytes(dev.storageFreeBytes) + " free" : " used"));
+      }
+      if (dev.clientVersion) lines.push("Client: " + dev.clientVersion);
+      if (dev.updatedAt) lines.push("Last seen: " + dev.updatedAt);
+      lines.forEach(function (line) {
+        var p = document.createElement("div");
+        p.className = "sd-device-line";
+        p.textContent = line;
+        box.appendChild(p);
+      });
+      if (typeof dev.currentProgress === "number" && dev.currentChapterName) {
+        var bar = document.createElement("div");
+        bar.className = "sd-bar";
+        var fill = document.createElement("div");
+        fill.className = "sd-fill";
+        fill.style.width = Math.max(0, Math.min(100, dev.currentProgress * 100)).toFixed(1) + "%";
+        bar.appendChild(fill); box.appendChild(bar);
+      }
+      distRefs.devices.appendChild(box);
+    });
+    // Active
+    while (distRefs.active.firstChild) distRefs.active.removeChild(distRefs.active.firstChild);
+    if (!active.length) {
+      var trE = document.createElement("tr");
+      trE.innerHTML = '<td colspan="5" class="sd-empty">No page transfers in flight right now.</td>';
+      distRefs.active.appendChild(trE);
+    }
+    active.forEach(function (a) {
+      var tr = document.createElement("tr");
+      var cells = [
+        distFmtTime(a.startedAt),
+        a.deviceName || a.deviceId || "Unknown device",
+        String(a.mangaId ?? "-"),
+        String((a.chapterIndex ?? "-") + " / " + (a.pageIndex ?? "-")),
+        distAgo(a.elapsedMs),
+      ];
+      cells.forEach(function (txt) {
+        var td = document.createElement("td");
+        td.textContent = txt;
+        tr.appendChild(td);
+      });
+      distRefs.active.appendChild(tr);
+    });
+    // Recent
+    while (distRefs.recent.firstChild) distRefs.recent.removeChild(distRefs.recent.firstChild);
+    if (!recent.length) {
+      var trR = document.createElement("tr");
+      trR.innerHTML = '<td colspan="9" class="sd-empty">No activity recorded since the server started.</td>';
+      distRefs.recent.appendChild(trR);
+    }
+    recent.forEach(function (e) {
+      var tr = document.createElement("tr");
+      var kind = e.kind === "page" ? "Page send" : (e.kind === "archive_restore" ? "Archive restore" : String(e.kind || ""));
+      var chapterPage = e.kind === "page"
+        ? (e.chapterIndex ?? "-") + " / " + (e.pageIndex ?? "-")
+        : (e.chapterId ?? "-");
+      var cells = [
+        distFmtTime(e.at),
+        kind,
+        distFmtDevice(e),
+        String(e.mangaId ?? "-"),
+        String(chapterPage),
+        String(e.status || ""),
+        e.kind === "page" ? distBytes(e.bytes) : "—",
+        distAgo(e.durationMs),
+        e.detail || "",
+      ];
+      cells.forEach(function (txt, idx) {
+        var td = document.createElement("td");
+        td.textContent = txt;
+        if (idx === 5) td.className = distStatusClass(e.status);
+        if (idx === 6 || idx === 7) td.className = "sd-num";
+        tr.appendChild(td);
+      });
+      distRefs.recent.appendChild(tr);
+    });
+  }
+
+  function distLoad(force) {
+    if (distLoading) return;
+    distLoading = true;
+    if (distRefs.meta) distRefs.meta.textContent = "Loading…";
+    distFetchJson("/api/v1/mod/distribution", !!force)
+      .then(function (json) {
+        distData = json;
+        distError = null;
+        distLastFetch = Date.now();
+      })
+      .catch(function (err) {
+        distError = String((err && err.message) || err);
+      })
+      .then(function () {
+        distLoading = false;
+        distRender();
+      });
+  }
+
+  function openDistributionPage(ev) {
+    if (ev) ev.preventDefault();
+    distTheme = distThemeColors();
+    if (!distOverlay) distOverlay = distBuildOverlay();
+    if (!distOverlay.isConnected) document.body.appendChild(distOverlay);
+    var sidebar = document.querySelector('a[href$="/downloads"]');
+    var ul = sidebar && sidebar.parentElement ? sidebar.parentElement : null;
+    var left = 0;
+    if (ul && window.innerWidth > 760) {
+      var r = ul.getBoundingClientRect();
+      if (r && r.right > 0 && r.right < window.innerWidth / 2) left = Math.round(r.right);
+    }
+    distOverlay.style.left = left + "px";
+    distRender();
+    distLoad(false);
+    if (distTimer) clearInterval(distTimer);
+    distTimer = setInterval(function () {
+      if (distOverlay && distOverlay.isConnected) distLoad(false);
+    }, 3000);
+  }
+
+  function closeDistributionPage() {
+    if (distTimer) { clearInterval(distTimer); distTimer = null; }
+    if (distOverlay && distOverlay.parentNode) distOverlay.parentNode.removeChild(distOverlay);
+  }
+
+  function ensureDistributionNavLink() {
+    var existing = document.getElementById("suwayomi-mod-distribution-link");
+    if (existing && existing.isConnected && existing.getAttribute("data-mod-version") === "2") return;
+    if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+    var anchors = Array.prototype.slice.call(document.querySelectorAll("a[href]"));
+    var anchor = null;
+    for (var i = 0; i < anchors.length; i++) {
+      var a = anchors[i];
+      var href = a.getAttribute("href") || "";
+      if (/\/downloads\/?$/.test(href) && a.offsetParent !== null) {
+        anchor = a;
+        break;
+      }
+    }
+    if (!anchor) return;
+    var clone = anchor.cloneNode(true);
+    clone.id = "suwayomi-mod-distribution-link";
+    clone.setAttribute("data-mod-version", "2");
+    clone.setAttribute("href", "#");
+    clone.setAttribute("title", "Distribution — transfers to devices");
+    clone.setAttribute("aria-label", "Distribution");
+    clone.classList.remove("Mui-selected");
+    clone.removeAttribute("aria-current");
+    var primary = clone.querySelector(".MuiListItemText-primary");
+    if (primary) {
+      primary.textContent = "Distribution";
+    } else {
+      clone.textContent = "Distribution";
+    }
+    var secondary = clone.querySelector(".MuiListItemText-secondary");
+    if (secondary) secondary.remove();
+    var badge = clone.querySelector(".MuiBadge-badge");
+    if (badge) badge.remove();
+    var path = clone.querySelector("svg path");
+    if (path) path.setAttribute("d", "M2 21l21-9L2 3v7l15 2-15 2z");
+    clone.addEventListener("click", openDistributionPage);
+    if (anchor.parentNode) anchor.parentNode.insertBefore(clone, anchor.nextSibling);
+  }
+
   function isDownloadsPage() {
     var p = location.pathname.replace(/\/+$/, "");
     return p === "/downloads" || /\/downloads$/.test(p);
@@ -395,6 +851,7 @@
   }
 
   function tick() {
+    ensureDistributionNavLink();
     var mounted = ensureMounted();
     if (!mounted) return;
     if (!lastFetchAt || Date.now() - lastFetchAt >= REFRESH_MS) fetchStatus();
@@ -403,5 +860,9 @@
 
   injectStyles();
   setInterval(tick, 1000);
+  try {
+    new MutationObserver(function () { ensureDistributionNavLink(); })
+      .observe(document.body || document.documentElement, { childList: true, subtree: true });
+  } catch (e) {}
   tick();
 })();

@@ -3,6 +3,14 @@
 Unofficial community mod of [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server).
 Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 
+## Server Mod 2.1 — `v1.0.0-mod.2.1` — 2026-12-29
+
+### Bug Fixes
+- **Distribution UI integration**: fixed the Suwayomi WebUI widget link (correct MUI label/icon, no broken badge clone) and replaced the standalone signed-in page with an in-WebUI **Distribution** page using the WebUI's existing auth session automatically (no second sign-in).
+- **Active transfer + device telemetry**: page transfers are now tracked while in flight (`active`) with device headers, completed/errored events include browser/client fallback labels when no Tsumiru device header is present, archive restores are labelled as server-queue activity, and `/api/v1/mod/distribution` includes the user's device sync state (`devices`) and active transfers for the WebUI page.
+- Distribution page shows cards (active transfers, devices online, pages/bytes, errors, archive restores/misses), per-device online/queued/downloading/current progress/storage, active transfers table, and recent sends/archive activity table.
+- Widget/toolkit copy updated in `extras/archive-toolkit/throttle-widget.js`.
+
 ## Server Mod 2 — `v1.0.0-mod.2` — 2026-12-29
 
 ### New Features

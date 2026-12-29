@@ -37,7 +37,7 @@ import java.time.Instant
  *  - GET  /api/v1/mod/distribution: outbound page/archive activity for this user; ?view=html renders a page.
  */
 object ModController {
-    const val MOD_VERSION = "1.0.0-mod.2"
+    const val MOD_VERSION = "1.0.0-mod.2.1"
     const val MOD_API_VERSION = 2
     val MOD_CAPABILITIES =
         listOf(
@@ -401,10 +401,12 @@ object ModController {
 
     fun distribution(ctx: Context) {
         val uid = userId(ctx)
+        val userState = loadState().users[uid.toString()] ?: ModUserState()
         val snapshot =
             linkedMapOf<String, Any?>(
                 "serverMod" to ModServerInfo(),
                 "distribution" to ModDistribution.snapshot(uid),
+                "devices" to devicesResponse(userState).devices,
             )
         if (ctx.queryParam("view") == "html") {
             val embedded = mapper.writeValueAsString(snapshot).replace("</", "<\\/")

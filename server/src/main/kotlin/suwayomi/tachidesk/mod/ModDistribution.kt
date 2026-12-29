@@ -5,7 +5,8 @@ import java.util.ArrayDeque
 
 /**
  * LOCAL MOD: bounded telemetry for what the server is sending to clients.
- * Tracks page serving and archive restore activity without logging secrets or file paths.
+ * Tracks active page transfers, recent page serving and archive restore activity
+ * without logging secrets or file paths.
  */
 object ModDistribution {
     private const val MAX_EVENTS = 250
@@ -27,6 +28,18 @@ object ModDistribution {
         val detail: String? = null,
     )
 
+    private data class ActiveTransfer(
+        val id: Long,
+        val userId: Int,
+        val deviceId: String?,
+        val deviceName: String?,
+        val mangaId: Int,
+        val chapterIndex: Int,
+        val pageIndex: Int,
+        val startedAt: String,
+        val startedNs: Long,
+    )
+
     private data class Counters(
         var pagesServed: Long = 0,
         var bytesServed: Long = 0,
@@ -39,6 +52,8 @@ object ModDistribution {
     private val lock = Any()
     private val events = ArrayDeque<Event>()
     private val countersByUser = mutableMapOf<Int, Counters>()
+    private val active = linkedMapOf<Long, ActiveTransfer>()
+    private var nextTransferId = 1L
     private val startedAt = Instant.now().toString()
 
     private fun counters(userId: Int): Counters = countersByUser.getOrPut(userId) { Counters() }
@@ -46,6 +61,59 @@ object ModDistribution {
     private fun append(event: Event) {
         while (events.size >= MAX_EVENTS) events.removeFirst()
         events.addLast(event)
+    }
+
+    /** Register a page request that is currently in flight; see [finishPage]. */
+    fun beginPage(
+        userId: Int,
+        deviceId: String?,
+        deviceName: String?,
+        mangaId: Int,
+        chapterIndex: Int,
+        pageIndex: Int,
+    ): Long =
+        synchronized(lock) {
+            val id = nextTransferId++
+            active[id] =
+                ActiveTransfer(
+                    id = id,
+                    userId = userId,
+                    deviceId = deviceId?.take(128),
+                    deviceName = deviceName?.take(100),
+                    mangaId = mangaId,
+                    chapterIndex = chapterIndex,
+                    pageIndex = pageIndex,
+                    startedAt = Instant.now().toString(),
+                    startedNs = System.nanoTime(),
+                )
+            id
+        }
+
+    fun finishPage(
+        transferId: Long?,
+        bytes: Long,
+        durationMs: Long,
+        ok: Boolean,
+        error: String? = null,
+    ) {
+        val transfer =
+            synchronized(lock) {
+                if (transferId != null) active.remove(transferId) else null
+            }
+        if (transfer != null) {
+            recordPageServed(
+                userId = transfer.userId,
+                deviceId = transfer.deviceId,
+                deviceName = transfer.deviceName,
+                mangaId = transfer.mangaId,
+                chapterIndex = transfer.chapterIndex,
+                pageIndex = transfer.pageIndex,
+                bytes = bytes,
+                durationMs = durationMs,
+                ok = ok,
+                error = error,
+            )
+        }
     }
 
     fun recordPageServed(
@@ -94,9 +162,8 @@ object ModDistribution {
         outcome: String,
         durationMs: Long,
     ) {
-        // Archive restores happen on behalf of a requesting client; attribute to the default
-        // authenticated user only in the aggregate page. Per-request page events carry the
-        // requesting user/device identifiers.
+        // Archive restores on the server downloader have no requesting device; client-triggered
+        // page transfers carry their device on separate page events.
         synchronized(lock) {
             val c = counters(1)
             when (outcome) {
@@ -122,6 +189,21 @@ object ModDistribution {
         synchronized(lock) {
             val c = countersByUser[userId] ?: Counters()
             val visible = events.filter { it.userId == userId || it.userId == null }.takeLast(MAX_SNAPSHOT_EVENTS)
+            val activeNow =
+                active.values
+                    .filter { it.userId == userId }
+                    .map {
+                        mapOf(
+                            "id" to it.id,
+                            "startedAt" to it.startedAt,
+                            "elapsedMs" to ((System.nanoTime() - it.startedNs) / 1_000_000).coerceAtLeast(0),
+                            "deviceId" to it.deviceId,
+                            "deviceName" to it.deviceName,
+                            "mangaId" to it.mangaId,
+                            "chapterIndex" to it.chapterIndex,
+                            "pageIndex" to it.pageIndex,
+                        )
+                    }
             mapOf(
                 "startedAt" to startedAt,
                 "serverTime" to Instant.now().toString(),
@@ -133,7 +215,9 @@ object ModDistribution {
                         "archiveRestores" to c.archiveRestores,
                         "archiveRestoreErrors" to c.archiveRestoreErrors,
                         "archiveRestoreMisses" to c.archiveRestoreMisses,
+                        "activeTransfers" to activeNow.size,
                     ),
+                "active" to activeNow,
                 "recent" to visible,
             )
         }
