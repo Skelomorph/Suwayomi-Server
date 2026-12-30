@@ -13,6 +13,9 @@ Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 - **Host toolkit:** `throttle_downloads.py` (source parks/paused/pending/stalled status), `retry_failed_downloads.py` (skips parked/paused sources), new `extras/archive-toolkit/retry_failed_downloads.py`; widget shows source status/pending/parked.
 - **CI:** `mod-tests.yml` runs server mod unit tests on push; `nightly-prerelease.yml` publishes `nightly-YYYYMMDD-<sha>` pre-releases with the JAR when `master` changed since the last nightly; never updates Docker `:latest`. `build_push.yml` trimmed to Gradle-wrapper validation + `Build Jar` artifacts (removed upstream jlink/bundle/preview-release jobs and the unavailable macOS Intel runner target).
 
+### Bug Fixes
+- **Stuck Active Server / downloader spin:** series scheduling now checks queue order within the current series instead of against the first item of the whole source queue; prevents a `PauseDownloadException` retry loop when another series is earlier in the queue (which left a chapter toggling as DOWNLOADING in Active Server and burning CPU). Added `SourceControlTest` regression test; also added a short pause backoff on repeated non-paused pause exceptions.
+
 ## Server Mod 3.1 - `v1.0.0-mod.3.1` - 2026-12-30
 
 ### Bug Fixes
