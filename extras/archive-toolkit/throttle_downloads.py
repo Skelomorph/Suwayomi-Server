@@ -383,7 +383,19 @@ def main():
             "setBy": p.get("setBy"),
             "reason": p.get("reason"),
         })
+    source_names = {}
+    try:
+        for src in gql("{sources{id name}}", token).get("sources") or []:
+            if src.get("id") is not None and src.get("name"):
+                source_names[str(src.get("id"))] = src.get("name")
+    except Exception:
+        source_names = {}
+    for p in paused_sources:
+        if not p.get("sourceName"):
+            p["sourceName"] = source_names.get(str(p.get("sourceId", "")))
     all_parks = read_source_parks(args.source_cooldown_file)
+    for sid, p in all_parks.items():
+        p["sourceName"] = source_names.get(str(sid))
     queue_parks = {sid: all_parks[sid] for sid in queue_source_ids if sid in all_parks}
     cooldown_ms = max((max(0, p["untilMs"] - now_ms) for p in queue_parks.values()), default=0)
 

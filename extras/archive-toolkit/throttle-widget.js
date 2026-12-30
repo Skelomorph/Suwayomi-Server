@@ -802,7 +802,7 @@
           " UTC · " + fmtInt(Number(p.pendingCount) || 0) + " pending" + (p.reason ? " · " + p.reason : ""));
       });
       (Array.isArray(s.source_parks) ? s.source_parks : []).forEach(function (p) {
-        lines.push("Parked: " + (p.kind || "source " + p.sourceId) + " – " +
+        lines.push("Parked: " + (p.sourceName || p.kind || "source " + p.sourceId) + " – " +
           (p.message || ("HTTP " + (p.status || "?"))) +
           " · retry in " + fmtIn(Number(p.retryInS) || 0));
       });
