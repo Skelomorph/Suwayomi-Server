@@ -32,8 +32,11 @@ object SourcePause {
     @Volatile
     private var loaded = false
 
+    @Volatile
+    private var testStateFile: File? = null
+
     private fun stateFile(): File? =
-        try {
+        testStateFile ?: try {
             File(Injekt.get<ApplicationDirs>().dataRoot, "mod-state/source-pause.json")
         } catch (_: Exception) {
             null
@@ -149,6 +152,23 @@ object SourcePause {
         synchronized(lock) {
             records[record.sourceId] = record
             loaded = true
+        }
+    }
+
+    /** Test helper: use an isolated file and reload it on the next operation (simulates a process restart). */
+    fun setStateFileForTest(file: File?) {
+        synchronized(lock) {
+            testStateFile = file
+            records.clear()
+            loaded = false
+        }
+    }
+
+    /** Test helper: drop in-memory records and force a re-read of the persisted file. */
+    fun reloadFromFileForTest() {
+        synchronized(lock) {
+            records.clear()
+            loaded = false
         }
     }
 }

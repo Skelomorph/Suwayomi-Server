@@ -45,6 +45,7 @@ import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
 import suwayomi.tachidesk.mod.SourcePause
 import suwayomi.tachidesk.mod.SourceRateLimit
+import suwayomi.tachidesk.mod.SourcePacing
 import suwayomi.tachidesk.mod.SourceStallException
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -154,8 +155,7 @@ class Downloader(
     }
 
     private suspend fun run() {
-        var currentSeriesId: Int? = null
-        var pauseBeforeNext = 0L
+        val pacing = SourcePacing(chapterPauseMs, seriesPauseMs)
         while (downloadQueue.isNotEmpty() && currentCoroutineContext().isActive) {
             if (SourcePause.isPaused(sourceId)) {
                 logger.debug { "source $sourceId is manually paused; stopping downloader" }
@@ -176,22 +176,16 @@ class Downloader(
             if (candidates.isEmpty()) break
 
             // One series per source at a time: finish the current series before switching.
-            var switchedSeries = false
-            var download = currentSeriesId?.let { seriesId -> candidates.firstOrNull { it.mangaId == seriesId } }
+            var download = pacing.currentSeriesId?.let { seriesId -> candidates.firstOrNull { it.mangaId == seriesId } }
             if (download == null) {
                 val nextSeries = candidates.first().mangaId
-                switchedSeries = currentSeriesId != null && currentSeriesId != nextSeries
-                if (switchedSeries) {
-                    delay(seriesPauseMs)
-                } else if (pauseBeforeNext > 0) {
-                    delay(pauseBeforeNext)
-                }
-                currentSeriesId = nextSeries
+                val wait = pacing.delayBeforeSeries(nextSeries)
+                if (wait > 0) delay(wait)
                 download = candidates.first { it.mangaId == nextSeries }
-            } else if (pauseBeforeNext > 0) {
-                delay(pauseBeforeNext)
+            } else {
+                val wait = pacing.delayBeforeNextChapter()
+                if (wait > 0) delay(wait)
             }
-            pauseBeforeNext = 0L
 
             val logContext = "${logger.name} - downloadChapter($download)"
             val downloadLogger = KotlinLogging.logger(logContext)
@@ -254,7 +248,7 @@ class Downloader(
                 }
                 finishDownload(downloadLogger, download)
                 SourceRateLimit.noteSuccess(sourceId)
-                pauseBeforeNext = chapterPauseMs
+                pacing.recordChapterFinished()
             } catch (e: CancellationException) {
                 downloadLogger.debug { "Downloader was stopped" }
                 if (download.state == Downloading) {
@@ -287,7 +281,7 @@ class Downloader(
                 download.errorMessage = SourceRateLimit.describe(SourceRateLimit.Kind.MISSING, 0)
                 download.state = Error
                 notify(false, ERROR, download)
-                pauseBeforeNext = chapterPauseMs
+                pacing.recordChapterFinished()
             } catch (e: Exception) {
                 if (SourcePause.isPaused(sourceId)) {
                     download.state = Pending
@@ -300,7 +294,7 @@ class Downloader(
                     download.errorMessage = SourceRateLimit.describe(failure.kind, 0)
                     download.state = Error
                     notify(false, ERROR, download)
-                    pauseBeforeNext = chapterPauseMs
+                    pacing.recordChapterFinished()
                 } else {
                     SourceRateLimit.noteThrowable(sourceId, e)
                     val message =

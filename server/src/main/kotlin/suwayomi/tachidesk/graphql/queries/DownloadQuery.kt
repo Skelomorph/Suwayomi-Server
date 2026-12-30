@@ -4,11 +4,13 @@ import suwayomi.tachidesk.graphql.directives.RequireAuth
 import suwayomi.tachidesk.graphql.types.DownloadQueueSummary
 import suwayomi.tachidesk.graphql.types.DownloadState
 import suwayomi.tachidesk.graphql.types.DownloadStatus
+import suwayomi.tachidesk.graphql.types.ParkedSourceState
 import suwayomi.tachidesk.graphql.types.PausedSourceState
 import suwayomi.tachidesk.manga.impl.download.DownloadManager
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState as OtherDownloadState
 import suwayomi.tachidesk.manga.impl.util.source.GetSource.getSourceOrNull
 import suwayomi.tachidesk.mod.SourcePause
+import suwayomi.tachidesk.mod.SourceRateLimit
 import suwayomi.tachidesk.server.JavalinSetup.future
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
@@ -38,12 +40,26 @@ class DownloadQuery {
                         reason = record.reason,
                     )
                 }
+            val parkedSources =
+                SourceRateLimit.snapshot().map { park ->
+                    ParkedSourceState(
+                        sourceId = park.sourceId.toString(),
+                        sourceName = runCatching { getSourceOrNull(park.sourceId)?.name }.getOrNull(),
+                        status = park.status,
+                        kind = park.kind,
+                        errorCode = park.errorCode,
+                        message = park.message,
+                        until = Instant.ofEpochMilli(park.untilMs).toString(),
+                        untilMs = park.untilMs,
+                    )
+                }
             DownloadQueueSummary(
                 state = graph.state,
                 totalCount = graph.queue.size,
                 active = graph.queue.filter { it.state == DownloadState.DOWNLOADING },
                 pendingCount = raw.queue.count { it.state == OtherDownloadState.Pending },
                 pausedSources = pausedSources,
+                parkedSources = parkedSources,
             )
         }
 }

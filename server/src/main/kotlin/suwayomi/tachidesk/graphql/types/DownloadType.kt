@@ -62,12 +62,24 @@ data class PausedSourceState(
     val reason: String? = null,
 )
 
+data class ParkedSourceState(
+    val sourceId: String,
+    val sourceName: String? = null,
+    val status: Int = 0,
+    val kind: String? = null,
+    val errorCode: String? = null,
+    val message: String? = null,
+    val until: String,
+    val untilMs: Long,
+)
+
 data class DownloadQueueSummary(
     val state: DownloaderState,
     val totalCount: Int,
     val active: List<DownloadType>,
     val pendingCount: Int = 0,
     val pausedSources: List<PausedSourceState> = emptyList(),
+    val parkedSources: List<ParkedSourceState> = emptyList(),
 ) {
     constructor(downloadStatus: DownloadStatus) : this(
         when (downloadStatus.status) {

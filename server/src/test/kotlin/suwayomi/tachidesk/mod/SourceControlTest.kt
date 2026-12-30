@@ -4,9 +4,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import suwayomi.tachidesk.manga.impl.download.Downloader
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -67,6 +70,62 @@ class SourceControlTest {
         assertEquals(listOf(7L), SourcePause.releaseExpired(now + 100))
         assertTrue(SourcePause.snapshot(now + 100).isEmpty())
         SourcePause.clearForTest()
+    }
+
+    @Test
+    fun `pacing pauses per source between chapters and before switching series`() {
+        assertEquals(5_000L, Downloader.CHAPTER_PAUSE_MS)
+        assertEquals(60_000L, Downloader.SERIES_PAUSE_MS)
+        assertEquals(5_000L, SourcePacing.CHAPTER_PAUSE_MS)
+        assertEquals(60_000L, SourcePacing.SERIES_PAUSE_MS)
+
+        val first = SourcePacing()
+        assertEquals(0L, first.delayBeforeSeries(1))
+        first.recordChapterFinished()
+        assertEquals(5_000L, first.delayBeforeNextChapter())
+        assertEquals(0L, first.delayBeforeNextChapter())
+        first.recordChapterFinished()
+        assertEquals(60_000L, first.delayBeforeSeries(2))
+        assertEquals(0L, first.delayBeforeSeries(2))
+        assertEquals(0L, first.delayBeforeNextChapter())
+
+        // Every source has its own pacing state, so one source's 60 s switch does not block another source.
+        val other = SourcePacing()
+        assertEquals(0L, other.delayBeforeSeries(10))
+        other.recordChapterFinished()
+        assertEquals(5_000L, other.delayBeforeNextChapter())
+        first.recordChapterFinished()
+        assertEquals(60_000L, first.delayBeforeSeries(3))
+        other.recordChapterFinished()
+        assertEquals(5_000L, other.delayBeforeNextChapter())
+    }
+
+    @Test
+    fun `manual pause persists to disk and reloads after restart`() {
+        val dir = Files.createTempDirectory("source-pause-test").toFile()
+        val file = File(dir, "source-pause.json")
+        try {
+            SourcePause.setStateFileForTest(file)
+            val now = 2_000_000L
+            val record = SourcePause.pause(42L, 3, setBy = "user:1", reason = "restart", nowMs = now)
+            assertTrue(file.exists())
+            assertTrue(file.length() > 0)
+
+            SourcePause.reloadFromFileForTest()
+            val loaded = SourcePause.record(42L, now + 1)
+            assertTrue(loaded != null)
+            assertEquals(record.pausedUntilMs, loaded!!.pausedUntilMs)
+            assertEquals("user:1", loaded.setBy)
+            assertEquals("restart", loaded.reason)
+
+            assertTrue(SourcePause.resume(42L))
+            SourcePause.reloadFromFileForTest()
+            assertFalse(SourcePause.isPaused(42L, now + 1))
+        } finally {
+            SourcePause.setStateFileForTest(null)
+            SourcePause.clearForTest()
+            dir.deleteRecursively()
+        }
     }
 
     @Test
