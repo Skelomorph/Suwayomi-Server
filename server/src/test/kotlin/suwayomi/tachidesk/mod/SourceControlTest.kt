@@ -5,6 +5,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import suwayomi.tachidesk.manga.impl.download.Downloader
+import suwayomi.tachidesk.manga.impl.download.firstCandidateInSeries
+import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -98,6 +100,18 @@ class SourceControlTest {
         assertEquals(60_000L, first.delayBeforeSeries(3))
         other.recordChapterFinished()
         assertEquals(5_000L, other.delayBeforeNextChapter())
+    }
+
+    @Test
+    fun `series scheduler does not reject current series behind another series in queue`() {
+        val other = DownloadQueueItem(5162, 1, mangaId = 32, sourceId = 7537715367149829912L, pageCount = -1)
+        val current = DownloadQueueItem(3839, 318, mangaId = 24, sourceId = 7537715367149829912L, pageCount = -1)
+        val candidates = listOf(other, current)
+        // Current series continues even though Salt Friend (manga 32) is first overall.
+        assertEquals(current, firstCandidateInSeries(candidates, current))
+        // Reordering another chapter of the current series ahead still pauses the later one.
+        val currentEarlier = DownloadQueueItem(3838, 317, mangaId = 24, sourceId = 7537715367149829912L, pageCount = -1)
+        assertEquals(currentEarlier, firstCandidateInSeries(listOf(other, currentEarlier, current), current))
     }
 
     @Test

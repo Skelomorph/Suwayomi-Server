@@ -49,6 +49,15 @@ import suwayomi.tachidesk.mod.SourcePacing
 import suwayomi.tachidesk.mod.SourceStallException
 import java.util.concurrent.CopyOnWriteArrayList
 
+/**
+ * Returns the first queued/downloading row of [download]'s series. Series scheduling
+ * must not be rejected just because a different series sits earlier in the source queue.
+ */
+internal fun firstCandidateInSeries(
+    candidates: List<DownloadQueueItem>,
+    download: DownloadQueueItem,
+): DownloadQueueItem? = candidates.firstOrNull { it.mangaId == download.mangaId }
+
 class Downloader(
     private val scope: CoroutineScope,
     val sourceId: Long,
@@ -107,12 +116,14 @@ class Downloader(
             downloadQueue.filter {
                 it.sourceId == sourceId && (it.state == Queued || it.state == Downloading)
             }
-        if (download != null && download != candidates.firstOrNull()) {
-            if (download in downloadQueue) {
+        if (download != null) {
+            if (download !in downloadQueue) throw StopDownloadException()
+            // Series scheduling allows continuing the current series even when another
+            // series has earlier queue rows. Only re-check order inside this series.
+            val firstInSeries = firstCandidateInSeries(candidates, download)
+            if (firstInSeries != download) {
                 if (download.state == Pending || SourcePause.isPaused(sourceId)) throw PauseDownloadException()
                 throw PauseDownloadException()
-            } else {
-                throw StopDownloadException()
             }
         }
     }
@@ -260,7 +271,10 @@ class Downloader(
                 downloadLogger.debug { "paused" }
                 val paused = SourcePause.isPaused(sourceId)
                 download.state = if (paused) Pending else Queued
-                if (!paused) notify(false, PAUSED, download)
+                if (!paused) {
+                    notify(false, PAUSED, download)
+                    delay(50)
+                }
                 if (paused) break
             } catch (e: StopDownloadException) {
                 downloadLogger.debug { "Download was dequeued" }
