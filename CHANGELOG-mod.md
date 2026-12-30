@@ -16,6 +16,7 @@ Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 ### Bug Fixes
 - **Stuck Active Server / downloader spin:** series scheduling now checks queue order within the current series instead of against the first item of the whole source queue; prevents a `PauseDownloadException` retry loop when another series is earlier in the queue (which left a chapter toggling as DOWNLOADING in Active Server and burning CPU). Added `SourceControlTest` regression test; also added a short pause backoff on repeated non-paused pause exceptions.
 - **Parked sources consuming parallel download slots:** parked/cooling and manually paused sources are now excluded from `availableDownloads` and from the `maxSourcesInParallel` slot budget; a parked downloader stops instead of sleeping in its slot and is rescheduled by a 5 s refresh ticker when its cooldown expires. Added `selectSourcesToStart` regression test so up to 4 non-parked sources can download concurrently.
+- **Active Server blank between chapters:** the selected chapter is now marked `DOWNLOADING` (with a client update) before the 5 s/60 s per-source pacing delay, so Active Server keeps showing the current chapter instead of flickering empty while the downloader waits between chapters; pause/cancel during the delay is handled by the existing catch logic.
 
 ## Server Mod 3.1 - `v1.0.0-mod.3.1` - 2026-12-30
 
