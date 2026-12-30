@@ -504,7 +504,10 @@ def main():
                 total, used, free = _disk()
             except Exception:
                 pass
-    park_refs = list(read_source_parks(args.source_cooldown_file).values())
+    park_refs = [
+        {**p, "sourceName": source_names.get(str(p.get("sourceId")))}
+        for p in read_source_parks(args.source_cooldown_file).values()
+    ]
 
     limit_label = str(args.daily_limit) if args.daily_limit > 0 else "unlimited"
     local_label = str(args.max_local_chapters) if args.max_local_chapters > 0 else "unlimited"
