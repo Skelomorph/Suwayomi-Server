@@ -122,3 +122,9 @@ Private deployments may have their own jar mount, guard script and reverse proxy
 - Verify old client payloads and old state files against the new server; new fields must be additive.
 - Do not claim completion from endpoint/unit tests alone; require real browser visual verification,
   Docker/runtime checks, and live health checks where applicable.
+## Release cadence and test builds
+
+- Routine fixes go to the branch and are validated by branch CI artifacts (APK/jar) or local VM builds (IPAs); no GitHub tag or release for routine testing.
+- Formal GitHub releases (and Docker `:latest` for the server) are batched every **2-3 days** unless there is a major feature change, security issue, outage, or regression hotfix that cannot wait.
+- Keep an Unreleased/batch changelog section and bump the version only when cutting the batched release. Hotfix tags are only for critical outage/regression/data-loss/security/unusable-release cases and must state why in the changelog.
+- Branch CI builds are test-only artifacts, not official releases, and must not move `:latest`.
