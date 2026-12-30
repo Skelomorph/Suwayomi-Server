@@ -7,6 +7,7 @@ package suwayomi.tachidesk.manga.impl
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.local.LocalSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -25,6 +26,7 @@ import suwayomi.tachidesk.manga.impl.util.source.GetSource.getSourceOrNull
 import suwayomi.tachidesk.manga.impl.util.storage.ImageResponse.getImageResponse
 import suwayomi.tachidesk.manga.impl.util.storage.ImageUtil
 import suwayomi.tachidesk.mod.ModDistribution
+import suwayomi.tachidesk.mod.SourceRateLimit
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
 import suwayomi.tachidesk.manga.model.table.PageTable
@@ -52,8 +54,15 @@ object Page {
         page: Page,
         source: HttpSource,
     ): String {
+        if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
         if (page.imageUrl == null) {
-            page.imageUrl = source.getImageUrl(page)
+            try {
+                page.imageUrl = source.getImageUrl(page)
+                SourceRateLimit.noteSuccess(source.id)
+            } catch (e: Exception) {
+                SourceRateLimit.noteThrowable(source.id, e)
+                throw e
+            }
         }
         return page.imageUrl!!
     }
@@ -128,6 +137,7 @@ object Page {
 
         val source = getSourceOrNull(mangaEntry[MangaTable.sourceReference])!!
         source as HttpSource
+        if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
 
         if (pageEntry[PageTable.imageUrl] == null) {
             val trueImageUrl = getTrueImageUrl(tachiyomiPage, source)
@@ -144,8 +154,14 @@ object Page {
 
         // Note: don't care about invalidating cache because OS cache is not permanent
         onRoute?.invoke("source_online")
-        return getImageResponse(cacheSaveDir, fileName) {
-            source.getImage(tachiyomiPage)
+        if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
+        return try {
+            getImageResponse(cacheSaveDir, fileName) {
+                source.getImage(tachiyomiPage)
+            }.also { SourceRateLimit.noteSuccess(source.id) }
+        } catch (e: Exception) {
+            SourceRateLimit.noteThrowable(source.id, e)
+            throw e
         }
     }
 

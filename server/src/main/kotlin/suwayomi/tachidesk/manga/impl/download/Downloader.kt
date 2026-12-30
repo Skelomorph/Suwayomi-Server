@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -40,6 +41,7 @@ import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.PROGRESS
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.STOPPED
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
+import suwayomi.tachidesk.mod.SourceRateLimit
 import java.util.concurrent.CopyOnWriteArrayList
 
 class Downloader(
@@ -141,6 +143,12 @@ class Downloader(
 
     private suspend fun run() {
         while (downloadQueue.isNotEmpty() && currentCoroutineContext().isActive) {
+            val cooldown = SourceRateLimit.remainingMs(sourceId)
+            if (cooldown > 0) {
+                // Park this source during upstream rate-limit backoff instead of retrying every chapter.
+                delay(cooldown.coerceAtMost(5_000L))
+                continue
+            }
             val download =
                 availableSourceDownloads.firstOrNull {
                     (it.state == Queued || it.state == Finished || (it.state == Error && it.tries < MAX_RETRIES))
@@ -208,6 +216,8 @@ class Downloader(
                     }
                 }
                 finishDownload(downloadLogger, download)
+                SourceRateLimit.noteSuccess(sourceId)
+                delay(300)
             } catch (e: CancellationException) {
                 downloadLogger.debug { "Downloader was stopped" }
                 availableSourceDownloads.filter { it.state == Downloading }.forEach { it.state = Queued }
@@ -225,13 +235,23 @@ class Downloader(
                 download.state = Error
                 notify(false, ERROR, download)
             } catch (e: Exception) {
-                downloadLogger.warn(e) { "failed due to" }
-                download.tries++
-                download.errorMessage = e.message ?: e::class.simpleName
-                download.state = Queued
-                if (download.tries >= MAX_RETRIES) {
-                    download.state = Error
-                    notify(false, ERROR, download)
+                if (SourceRateLimit.noteThrowable(sourceId, e)) {
+                    // Keep the chapter queued; the loop sleeps until the source cooldown expires.
+                    download.state = Queued
+                    download.errorMessage = e.message ?: e::class.simpleName
+                    downloadLogger.warn {
+                        "rate limited (${e.message}); pausing source ${SourceRateLimit.remainingMs(sourceId)}ms"
+                    }
+                    notify(false, PROGRESS, download)
+                } else {
+                    downloadLogger.warn(e) { "failed due to" }
+                    download.tries++
+                    download.errorMessage = e.message ?: e::class.simpleName
+                    download.state = Queued
+                    if (download.tries >= MAX_RETRIES) {
+                        download.state = Error
+                        notify(false, ERROR, download)
+                    }
                 }
             }
         }

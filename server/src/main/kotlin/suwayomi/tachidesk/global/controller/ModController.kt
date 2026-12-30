@@ -37,7 +37,7 @@ import java.time.Instant
  *  - GET  /api/v1/mod/distribution: outbound page/archive activity for this user; ?view=html renders a page.
  */
 object ModController {
-    const val MOD_VERSION = "1.0.0-mod.3.0"
+    const val MOD_VERSION = "1.0.0-mod.3.1"
     const val MOD_API_VERSION = 2
     val MOD_CAPABILITIES =
         listOf(

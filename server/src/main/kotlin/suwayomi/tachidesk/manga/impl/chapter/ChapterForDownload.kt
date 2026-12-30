@@ -7,6 +7,7 @@ package suwayomi.tachidesk.manga.impl.chapter
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import io.github.oshai.kotlinlogging.KLogger
@@ -32,6 +33,7 @@ import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
+import suwayomi.tachidesk.mod.SourceRateLimit
 import suwayomi.tachidesk.manga.model.table.PageTable
 import suwayomi.tachidesk.manga.model.table.toDataClass
 import kotlin.time.Duration.Companion.minutes
@@ -97,19 +99,25 @@ suspend fun refreshChapterPageList(
         val chapterEntry = existingChapterEntry ?: transaction { ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first() }
         val mangaEntry = transaction { MangaTable.selectAll().where { MangaTable.id eq mangaId }.first() }
         val source = getSourceOrStub(mangaEntry[MangaTable.sourceReference])
+        if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
 
         val pageList =
-            source
-                .getPageList(
-                    SChapter.create().apply {
-                        url = chapterEntry[ChapterTable.url]
-                        name = chapterEntry[ChapterTable.name]
-                        scanlator = chapterEntry[ChapterTable.scanlator]
-                        chapter_number = chapterEntry[ChapterTable.chapter_number]
-                        date_upload = chapterEntry[ChapterTable.date_upload]
-                        memo = chapterEntry[ChapterTable.memo]
-                    },
-                ).mapIndexed { index, page -> Page(index, page.url, page.imageUrl, page.uri) }
+            try {
+                source
+                    .getPageList(
+                        SChapter.create().apply {
+                            url = chapterEntry[ChapterTable.url]
+                            name = chapterEntry[ChapterTable.name]
+                            scanlator = chapterEntry[ChapterTable.scanlator]
+                            chapter_number = chapterEntry[ChapterTable.chapter_number]
+                            date_upload = chapterEntry[ChapterTable.date_upload]
+                            memo = chapterEntry[ChapterTable.memo]
+                        },
+                    ).also { SourceRateLimit.noteSuccess(source.id) }
+            } catch (e: Exception) {
+                SourceRateLimit.noteThrowable(source.id, e)
+                throw e
+            }.mapIndexed { index, page -> Page(index, page.url, page.imageUrl, page.uri) }
 
         transaction {
             ChapterTable.update({ ChapterTable.id eq chapterId }) {

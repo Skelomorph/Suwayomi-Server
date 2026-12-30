@@ -27,10 +27,13 @@ import urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-API = os.environ.get("SUWAYOMI_API", "http://127.0.0.1:4567")
+API = os.environ.get("SUWAYOMI_API", "http://192.168.0.15:4567")
 DOWNLOADS = os.environ.get("SUWAYOMI_DOWNLOADS", "/opt/suwayomi/data/downloads/mangas")
 ENVFILE = os.environ.get("SUWAYOMI_ENV", "/opt/suwayomi/purge.env")
 STATUS_FILE = os.environ.get("SUWAYOMI_STATUS_FILE", "/opt/suwayomi/data/webUI/throttle-status.json")
+SOURCE_COOLDOWN_FILE = os.environ.get("SUWAYOMI_SOURCE_COOLDOWN", "/opt/suwayomi/data/source-cooldown.json")
+ARCHIVE_DIR = os.environ.get("SUWAYOMI_ARCHIVE_DIR", "/opt/suwayomi/archive")
+RESTORED_FILE = os.environ.get("SUWAYOMI_ARCHIVE_RESTORED", "/opt/suwayomi/archive-restored.json")
 CONTAINER = os.environ.get("SUWAYOMI_CONTAINER", "suwayomi")
 INVALID_CHARS = set('"*/:<>?\\|')
 
@@ -187,6 +190,39 @@ def chapter_map(token, manga_id, cache):
     return out
 
 
+def source_cooldown_remaining_ms(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        return max(0, int(d.get("untilMs", 0) or 0) - int(time.time() * 1000))
+    except Exception:
+        return 0
+
+
+def evict_restored_cache(min_free_bytes):
+    """Reclaim restored-only cache copies when the downloads volume is tight."""
+    if not os.path.isdir(ARCHIVE_DIR):
+        return 0
+    try:
+        if ARCHIVE_DIR not in sys.path:
+            sys.path.insert(0, ARCHIVE_DIR)
+        import archive_common as ac
+
+        ac.DOWNLOADS = DOWNLOADS
+        ac.RESTORED_FILE = RESTORED_FILE
+        before = ac._free_bytes(os.path.join(DOWNLOADS, ".throttle-evict"))
+        ac.ensure_restore_headroom(
+            os.path.join(DOWNLOADS, ".throttle-evict"),
+            needed_bytes=0,
+            min_free_bytes=min_free_bytes,
+        )
+        after = ac._free_bytes(os.path.join(DOWNLOADS, ".throttle-evict"))
+        return max(0, after - before)
+    except Exception as ex:
+        log("restored-cache eviction skipped: %s" % str(ex)[:160])
+        return 0
+
+
 def is_recent(chapter, now_ms, recent_ms):
     try:
         ud = int(chapter.get("uploadDate") or 0)
@@ -205,6 +241,9 @@ def main():
     ap.add_argument("--max-local-chapters", type=int, default=2000, help="max local chapters (.cbz) kept on the loop volume concurrently; 0 = unlimited")
     ap.add_argument("--max-used-gb", type=float, default=6.5)
     ap.add_argument("--min-free-mb", type=float, default=500.0)
+    ap.add_argument("--restart-free-mb", type=float, default=1536.0, help="hysteresis: only restart a stopped downloader above this free space")
+    ap.add_argument("--hysteresis-gb", type=float, default=1.0, help="hysteresis: only restart a stopped downloader below max-used by this much")
+    ap.add_argument("--source-cooldown-file", default=SOURCE_COOLDOWN_FILE)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-reorder", action="store_true")
     ap.add_argument("--enabled-file", default="/opt/suwayomi/throttle.enabled")
@@ -263,7 +302,6 @@ def main():
             for fn in fns:
                 if not fn.lower().endswith(".cbz"):
                     continue
-                local_chapters += 1
                 fp = os.path.join(root, fn)
                 try:
                     st = os.stat(fp)
@@ -272,8 +310,9 @@ def main():
                 rel = os.path.relpath(fp, DOWNLOADS).replace("\\", "/")
                 ri = restored_state.get(rel)
                 if ri and st.st_mtime <= float(ri.get("restored_at", 0)) + 5:
-                    # Restored-from-archive local copy: not a new download.
+                    # Restored-from-archive local copy: cache, not a new local chapter.
                     continue
+                local_chapters += 1
                 local_new_chapters += 1
                 day_of_file = day_key_for(st.st_mtime)
                 local_new_day_counts[day_of_file] = local_new_day_counts.get(day_of_file, 0) + 1
@@ -303,17 +342,32 @@ def main():
         else:
             backfill_today += 1
 
-    # ---- disk ----
-    try:
+    # ---- disk (with hysteresis and restored-cache reclaim) ----
+    def _disk():
         du = os.statvfs(DOWNLOADS)
-        total = du.f_blocks * du.f_frsize
-        free = du.f_bavail * du.f_frsize
-        used = total - du.f_bfree * du.f_frsize
+        total_b = du.f_blocks * du.f_frsize
+        free_b = du.f_bavail * du.f_frsize
+        used_b = total_b - du.f_bfree * du.f_frsize
+        return total_b, used_b, free_b
+
+    try:
+        total, used, free = _disk()
     except Exception:
-        used = 0
-        free = 10 ** 15
+        total, used, free = 0, 0, 10 ** 15
     max_used = int(args.max_used_gb * 1024 ** 3)
     min_free = int(args.min_free_mb * 1024 ** 2)
+    restart_free = int(args.restart_free_mb * 1024 ** 2)
+    restart_used = max_used - int(args.hysteresis_gb * 1024 ** 3)
+    freed = 0
+    if free < restart_free and not args.dry_run:
+        freed = evict_restored_cache(restart_free)
+        if freed > 0:
+            log("evicted restored cache %.1f MiB (free now %.1f MiB)" % (freed / 1048576.0, free / 1048576.0 + freed / 1048576.0))
+            try:
+                total, used, free = _disk()
+            except Exception:
+                pass
+    cooldown_ms = source_cooldown_remaining_ms(args.source_cooldown_file)
 
     limit_label = str(args.daily_limit) if args.daily_limit > 0 else "unlimited"
     local_label = str(args.max_local_chapters) if args.max_local_chapters > 0 else "unlimited"
@@ -331,6 +385,13 @@ def main():
     elif used >= max_used or free <= min_free:
         act = "stop" if state != "STOPPED" else "idle"
         reason = "disk-guard(used=%.2fGiB,free=%dMiB)" % (used / 1024 ** 3, free // (1024 ** 2))
+    elif cooldown_ms > 0:
+        act = "stop" if state != "STOPPED" else "idle"
+        reason = "source-cooldown(%ds)" % ((cooldown_ms + 999) // 1000)
+    elif state != "STARTED" and (used > restart_used or free < restart_free):
+        act = "idle"
+        reason = "disk-guard-hold(used=%.2fGiB,free=%dMiB,restart=%dMiB)" % (
+            used / 1024 ** 3, free // (1024 ** 2), args.restart_free_mb)
     elif args.max_local_chapters > 0 and local_chapters >= args.max_local_chapters:
         act = "stop" if state != "STOPPED" else "idle"
         reason = "local-chapters-limit-reached(%d/%d)" % (local_chapters, args.max_local_chapters)
@@ -426,6 +487,10 @@ def main():
         "reason": reason,
         "max_used_gb": args.max_used_gb,
         "min_free_mb": args.min_free_mb,
+        "restart_free_mb": args.restart_free_mb,
+        "hysteresis_gb": args.hysteresis_gb,
+        "source_cooldown_s": (cooldown_ms + 999) // 1000,
+        "restored_cache_freed_bytes": freed,
         "max_local_chapters": args.max_local_chapters,
         "local_chapters_remaining": (max(0, args.max_local_chapters - local_chapters) if args.max_local_chapters > 0 else None),
         "disk_used_gib": round(used_gib, 2),

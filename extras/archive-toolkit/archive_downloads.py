@@ -87,6 +87,9 @@ def fetch_queue_ids(token):
     data = gql(q, token)["downloadStatus"]
     ids = set()
     for item in data.get("queue", []):
+        st = str(item.get("state") or "").upper()
+        if st and st not in ("QUEUED", "DOWNLOADING"):
+            continue
         ch = item.get("chapter") or {}
         if ch.get("id"):
             ids.add(int(ch["id"]))
@@ -203,11 +206,6 @@ def main():
                         orphan_count += 1
                         continue
                     cid = int(c["id"])
-                    # Partial/in-progress protection: never touch chapters in the download queue
-                    # or files that are not complete CRC-valid CBZs (checked before encryption).
-                    if cid in queue_ids:
-                        partial_skipped += 1
-                        continue
                     rel = "%s/%s/%s" % (src_dir, manga_dir, fn)
                     rinfo = restored.get(rel)
                     if rinfo and fst.st_mtime <= float(rinfo.get("restored_at", 0)) + 5:
@@ -218,6 +216,12 @@ def main():
                         base_ts = fst.st_mtime
                         keep_s = args.archive_after_minutes * 60.0
                         kind = "new"
+                    # Partial/in-progress protection: never touch active downloads.
+                    # Restored cache copies are already archived and may be purged after keep_s
+                    # even when the chapter is still queued (otherwise they pin the disk).
+                    if cid in queue_ids and kind != "restored":
+                        partial_skipped += 1
+                        continue
                     if now - base_ts < keep_s:
                         continue
                     if args.chapter_id and cid != args.chapter_id:

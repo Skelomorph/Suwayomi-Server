@@ -1,6 +1,6 @@
 # Suwayomi Server Mod Release Workflow
 
-Last updated: 2026-12-29 (fork release `v1.0.0-mod.3.0`).
+Last updated: 2026-12-30 (fork release `v1.0.0-mod.3.1`).
 
 Follow this checklist for every server mod release. Update the README **Fork tracking** table
 (fork release, Docker image tag, upstream baseline, docs updated date), `CHANGELOG-mod.md` heading

@@ -10,6 +10,7 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Optional archive-first hook: calls a host Archive Service
@@ -25,6 +26,8 @@ object ArchiveBridge {
     private val enabled = baseUrl.isNotBlank()
     private val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()
     private val json = Json { ignoreUnknownKeys = true }
+    private val notArchived = ConcurrentHashMap<Int, Long>()
+    private const val NOT_ARCHIVED_TTL_MS = 5 * 60_000L
 
     @Serializable
     private data class RestoreRequest(
@@ -41,6 +44,15 @@ object ArchiveBridge {
         scanlator: String?,
     ): Boolean {
         if (!enabled) return false
+        val now = System.currentTimeMillis()
+        val missingUntil = notArchived[chapterId]
+        if (missingUntil != null) {
+            if (missingUntil > now) return false
+            notArchived.remove(chapterId)
+        }
+        if (notArchived.size > 4000) {
+            notArchived.entries.removeIf { it.value <= now }
+        }
         val started = System.nanoTime()
         return try {
             val body = json.encodeToString(RestoreRequest(chapterId, mangaId, chapterName, scanlator))
@@ -56,11 +68,13 @@ object ArchiveBridge {
             val durationMs = (System.nanoTime() - started) / 1_000_000
             when (resp.statusCode()) {
                 200 -> {
+                    notArchived.remove(chapterId)
                     logger.debug { "Restored chapter $chapterId from local archive" }
                     ModDistribution.recordArchiveRestore(chapterId, mangaId, true, "restored", durationMs)
                     true
                 }
                 404 -> {
+                    notArchived[chapterId] = System.currentTimeMillis() + NOT_ARCHIVED_TTL_MS
                     ModDistribution.recordArchiveRestore(chapterId, mangaId, false, "not_archived", durationMs)
                     false
                 }
