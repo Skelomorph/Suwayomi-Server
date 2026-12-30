@@ -453,12 +453,21 @@ object DownloadManager {
             existingIdentities[item.chapterId]?.let { key -> identityToQueueId.putIfAbsent(key, item.chapterId) }
         }
         val accepted = mutableListOf<Pair<MangaDataClass, ChapterDataClass>>()
+        val maxQueueItems = System.getenv("SUWAYOMI_MOD_MAX_QUEUE")?.toIntOrNull()?.takeIf { it > 0 } ?: 2000
+        var activeCount = downloadQueue.count { it.state != Pending && it.state != Finished }
         for ((manga, chapter) in inputs) {
             val key = chapterIdentityKey(manga.id, chapter.chapterNumber, chapter.name, chapter.scanlator)
             val existingId = identityToQueueId[key]
             if (existingId != null && existingId != chapter.id) {
                 logger.info { "Skipping duplicate queue chapter ${chapter.id} (already queued as $existingId): ${chapter.name}" }
                 continue
+            }
+            if (existingId != chapter.id) {
+                if (activeCount >= maxQueueItems) {
+                    logger.info { "Queue backpressure cap $maxQueueItems reached; skipping chapter ${chapter.id}" }
+                    continue
+                }
+                activeCount++
             }
             if (existingId == null) identityToQueueId[key] = chapter.id
             accepted.add(manga to chapter)
