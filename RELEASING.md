@@ -85,8 +85,14 @@ Do not push a release tag or publish assets until these checks pass for the exac
    Verify the workflow succeeds and test the image if possible
    (`docker manifest inspect ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.N`).
 4. Create a GitHub release for the tag (e.g. title `Suwayomi Server Mod v1.0.0-mod.N`) and attach
-   the built **fat jar** (e.g. `Suwayomi-Server-Mod-2.jar`) plus concise release notes; keep
-   `config/server.conf`, `docker-compose.yml`, `Dockerfile`, `UPGRADING.md` and `RELEASING.md`
+   the built **fat jar** (e.g. `Suwayomi-Server-Mod-3.1.jar`). Generate the release body from only
+   that version's changelog section (never pass `CHANGELOG-mod.md` directly as `--notes-file`):
+   ```bash
+   python3 scripts/release-notes.py v1.0.0-mod.N --changelog CHANGELOG-mod.md > release-notes.md
+   gh release create v1.0.0-mod.N Suwayomi-Server-Mod-N.jar \
+     --title "Suwayomi Server Mod v1.0.0-mod.N" --notes-file release-notes.md
+   ```
+   Keep `config/server.conf`, `docker-compose.yml`, `Dockerfile`, `UPGRADING.md` and `RELEASING.md`
    in the repo. Do not let upstream release workflows publish; they are restricted
    (`upstream-v*` only for `CI Publish`, release triggers removed from
    `Docker Build Stable`/`Publish to WinGet`).

@@ -10,6 +10,7 @@ Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 - **Archive negative cache**: `ArchiveBridge` caches 404 not-archived results for 5 minutes per chapter, avoiding thousands of repeated restore misses/source fallbacks.
 - **Large-queue pacing / disk safety**: host `throttle_downloads.py` adds disk hysteresis (`stop <=500 MB free`, restart only `>=1536 MB free` and `<=5.5 GiB used`), pauses during source cooldown, and periodically evicts restored-only cache copies when free space is tight. `archive_downloads.py` skips only actively queued/downloading chapters and lets restored cache copies archive/purge after the restore keep window even if still queued.
 - Server mod version `1.0.0-mod.3.1`; tests `SourceRateLimitTest` + `ModControllerTest` pass.
+
 ## Server Mod 3 - `v1.0.0-mod.3.0` - 2026-12-29
 
 ### New Features
