@@ -772,7 +772,13 @@ object DownloadManager {
         return resumed
     }
 
-    /** Removes duplicate queue rows sharing manga + chapter number/name + scanlator. */
+    private fun chapterCleanupKey(
+        mangaId: Int,
+        chapterNumber: Float,
+        name: String,
+    ): String = "$mangaId|$chapterNumber|${name.trim().lowercase()}"
+
+    /** Removes duplicate queue rows sharing manga + chapter number/name (alternate scanlators collapsed). */
     fun dedupeQueue(): Int {
         val candidates = downloadQueue.filter { it.state != Finished && it.state != Pending }
         if (candidates.size < 2) return 0
@@ -784,11 +790,10 @@ object DownloadManager {
                     .where { ChapterTable.id inList ids }
                     .associate { row ->
                         row[ChapterTable.id].value to
-                            chapterIdentityKey(
+                            chapterCleanupKey(
                                 row[ChapterTable.manga].value,
                                 row[ChapterTable.chapter_number],
                                 row[ChapterTable.name],
-                                row[ChapterTable.scanlator],
                             )
                     }
             }
