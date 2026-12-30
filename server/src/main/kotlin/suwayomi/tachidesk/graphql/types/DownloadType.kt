@@ -70,13 +70,17 @@ data class DownloadQueueSummary(
     val pausedSources: List<PausedSourceState> = emptyList(),
 ) {
     constructor(downloadStatus: DownloadStatus) : this(
-        downloadStatus.state,
+        when (downloadStatus.status) {
+            Status.Stopped -> DownloaderState.STOPPED
+            Status.Started -> DownloaderState.STARTED
+        },
         downloadStatus.queue.count { it.state != OtherDownloadState.Pending },
         downloadStatus.queue
             .filter { it.state != OtherDownloadState.Pending }
             .mapIndexedNotNull { index, item ->
                 if (item.state == OtherDownloadState.Downloading) DownloadType(item, index) else null
             },
+        pendingCount = downloadStatus.queue.count { it.state == OtherDownloadState.Pending },
     )
 }
 
