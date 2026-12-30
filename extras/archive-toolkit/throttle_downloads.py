@@ -385,7 +385,8 @@ def main():
         })
     source_names = {}
     try:
-        for src in gql("{sources{id name}}", token).get("sources") or []:
+        src_list = (gql("{sources{nodes{id name}}}", token).get("sources") or {}).get("nodes") or []
+        for src in src_list:
             if src.get("id") is not None and src.get("name"):
                 source_names[str(src.get("id"))] = src.get("name")
     except Exception:
