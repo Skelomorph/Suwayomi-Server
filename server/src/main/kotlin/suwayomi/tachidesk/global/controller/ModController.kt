@@ -639,6 +639,8 @@ object ModController {
           <div class="cards" id="cards"></div>
           <h2>Devices</h2>
           <div class="devices" id="devices"></div>
+          <h2>Sources</h2>
+          <div class="devices" id="sources"></div>
           <h2>Active page transfers</h2>
           <table><thead><tr><th>Started</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Route</th><th>Elapsed</th></tr></thead><tbody id="active"></tbody></table>
           <h2>Recent sends &amp; archive activity</h2>
@@ -670,6 +672,13 @@ object ModController {
                 return '<div class="device"><b>' + esc(dev.name || 'Device') + '<span class="chip ' + (dev.online === true ? 'on' : 'off') + '">' + (dev.online === true ? 'Online' : 'Offline') + '</span></b><div>' + lines + '</div></div>';
               }).join('') : '<div class="muted">No devices have synced their state yet.</div>';
               const active = d.active || [];
+              const sources = data.sources || [];
+              document.getElementById('sources').innerHTML = sources.length ? sources.map(s => {
+                const lines = [];
+                if (s.paused) lines.push('Paused' + (s.pausedUntil ? ' until ' + s.pausedUntil : '') + ' · ' + (s.pendingCount || 0) + ' pending' + (s.reason ? ' · ' + s.reason : ''));
+                if (s.parked) lines.push('Parked: ' + (s.parkKind || '') + (s.parkStatus ? ' HTTP ' + s.parkStatus : '') + (s.parkUntil ? ' until ' + s.parkUntil : '') + (s.parkMessage ? ' · ' + s.parkMessage : ''));
+                return '<div class="device"><b>' + esc(s.sourceName || ('Source ' + s.sourceId)) + '</b><div>' + lines.filter(Boolean).map(esc).join('<br>') + '</div></div>';
+              }).join('') : '<div class="muted">No paused or parked sources.</div>';
               document.getElementById('active').innerHTML = active.map(a => '<tr><td>'+esc(a.startedAt)+'</td><td>'+esc(deviceName(a))+'</td><td>'+esc(a.mangaId ?? '-')+'</td><td>'+esc((a.chapterIndex ?? '-') + ' / ' + (a.pageIndex ?? '-'))+'</td><td>'+esc(routeLabel(a.route))+'</td><td>'+esc(a.elapsedMs ?? 0)+' ms</td></tr>').join('') || '<tr><td colspan="6" class="muted">No page transfers in flight right now.</td></tr>';
               document.getElementById('rows').innerHTML = (d.recent || []).slice().reverse().map(e => '<tr><td>'+esc(e.at)+'</td><td>'+esc(e.kind === 'page' ? 'Page send' : 'Archive restore')+'</td><td>'+esc(deviceName(e))+'</td><td>'+esc(e.mangaId ?? '-')+'</td><td>'+esc(e.chapterId ?? ((e.chapterIndex ?? '-') + ' / ' + (e.pageIndex ?? '-')))+'</td><td>'+esc(routeLabel(e.route))+'</td><td class="'+(e.status === 'served' || e.status === 'restored' ? 'ok' : (e.status === 'not_archived' ? 'warn' : 'bad'))+'">'+esc(e.status)+'</td><td>'+esc(e.kind === 'page' ? fmtBytes(e.bytes) : '—')+'</td><td>'+esc(e.durationMs ?? 0)+'</td><td>'+esc(e.detail || '')+'</td></tr>').join('') || '<tr><td colspan="10" class="muted">No activity yet</td></tr>';
             }
