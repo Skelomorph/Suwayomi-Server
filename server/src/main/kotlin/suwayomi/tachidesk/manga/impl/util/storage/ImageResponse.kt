@@ -10,6 +10,9 @@ package suwayomi.tachidesk.manga.impl.util.storage
 import libcore.net.MimeUtils
 import okhttp3.Response
 import okhttp3.internal.closeQuietly
+import suwayomi.tachidesk.mod.SourceGate
+import suwayomi.tachidesk.mod.StallGuardedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -98,14 +101,14 @@ object ImageResponse {
         fetcher: suspend () -> Response,
     ): Pair<InputStream, String> {
         val filePath = "$saveDir/$fileName"
-        val response = fetcher()
+        val response = SourceGate.withStallTimeout { fetcher() }
 
         try {
             if (response.code == 200) {
                 val (actualSavePath, imageType) =
                     saveImage(
                         filePath,
-                        response.body.byteStream(),
+                        StallGuardedInputStream(response.body.byteStream()),
                         response.header("Content-Type"),
                     )
                 return pathToInputStream(actualSavePath) to imageType
@@ -126,14 +129,19 @@ object ImageResponse {
         filePath: String,
         fetcher: suspend () -> Response,
     ): Pair<InputStream, String> {
-        val response = fetcher()
+        val response = SourceGate.withStallTimeout { fetcher() }
 
         try {
             if (response.code != 200) {
                 throw Exception("request error! ${response.code}")
             }
 
-            val newImage = response.body.bytes()
+            val newImage =
+                StallGuardedInputStream(response.body.byteStream()).use { stream ->
+                    val out = ByteArrayOutputStream()
+                    stream.copyTo(out)
+                    out.toByteArray()
+                }
             val currentImage = File(cachedFile)
 
             if (currentImage.readBytes().contentEquals(newImage)) {

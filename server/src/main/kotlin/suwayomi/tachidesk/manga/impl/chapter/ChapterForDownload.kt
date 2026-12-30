@@ -33,6 +33,7 @@ import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
+import suwayomi.tachidesk.mod.SourceGate
 import suwayomi.tachidesk.mod.SourceRateLimit
 import suwayomi.tachidesk.manga.model.table.PageTable
 import suwayomi.tachidesk.manga.model.table.toDataClass
@@ -99,24 +100,27 @@ suspend fun refreshChapterPageList(
         val chapterEntry = existingChapterEntry ?: transaction { ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first() }
         val mangaEntry = transaction { MangaTable.selectAll().where { MangaTable.id eq mangaId }.first() }
         val source = getSourceOrStub(mangaEntry[MangaTable.sourceReference])
-        if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
-
         val pageList =
-            try {
-                source
-                    .getPageList(
-                        SChapter.create().apply {
-                            url = chapterEntry[ChapterTable.url]
-                            name = chapterEntry[ChapterTable.name]
-                            scanlator = chapterEntry[ChapterTable.scanlator]
-                            chapter_number = chapterEntry[ChapterTable.chapter_number]
-                            date_upload = chapterEntry[ChapterTable.date_upload]
-                            memo = chapterEntry[ChapterTable.memo]
-                        },
-                    ).also { SourceRateLimit.noteSuccess(source.id) }
-            } catch (e: Exception) {
-                SourceRateLimit.noteThrowable(source.id, e)
-                throw e
+            SourceGate.withSourcePermit(source.id) {
+                if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
+                try {
+                    SourceGate
+                        .withStallTimeout {
+                            source.getPageList(
+                                SChapter.create().apply {
+                                    url = chapterEntry[ChapterTable.url]
+                                    name = chapterEntry[ChapterTable.name]
+                                    scanlator = chapterEntry[ChapterTable.scanlator]
+                                    chapter_number = chapterEntry[ChapterTable.chapter_number]
+                                    date_upload = chapterEntry[ChapterTable.date_upload]
+                                    memo = chapterEntry[ChapterTable.memo]
+                                },
+                            )
+                        }.also { SourceRateLimit.noteSuccess(source.id) }
+                } catch (e: Exception) {
+                    SourceRateLimit.noteThrowable(source.id, e)
+                    throw e
+                }
             }.mapIndexed { index, page -> Page(index, page.url, page.imageUrl, page.uri) }
 
         transaction {

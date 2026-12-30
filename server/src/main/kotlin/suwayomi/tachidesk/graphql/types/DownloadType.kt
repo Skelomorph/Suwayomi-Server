@@ -48,24 +48,35 @@ data class DownloadStatus(
             Status.Stopped -> DownloaderState.STOPPED
             Status.Started -> DownloaderState.STARTED
         },
-        downloadStatus.queue.mapIndexed { index, item -> DownloadType(item, index) },
+        downloadStatus.queue.filter { it.state != OtherDownloadState.Pending }.mapIndexed { index, item -> DownloadType(item, index) },
     )
 }
+
+data class PausedSourceState(
+    val sourceId: String,
+    val sourceName: String? = null,
+    val pausedAt: String,
+    val pausedUntil: String,
+    val pendingCount: Int = 0,
+    val setBy: String? = null,
+    val reason: String? = null,
+)
 
 data class DownloadQueueSummary(
     val state: DownloaderState,
     val totalCount: Int,
     val active: List<DownloadType>,
+    val pendingCount: Int = 0,
+    val pausedSources: List<PausedSourceState> = emptyList(),
 ) {
     constructor(downloadStatus: DownloadStatus) : this(
-        when (downloadStatus.status) {
-            Status.Stopped -> DownloaderState.STOPPED
-            Status.Started -> DownloaderState.STARTED
-        },
-        downloadStatus.queue.size,
-        downloadStatus.queue.mapIndexedNotNull { index, item ->
-            if (item.state == OtherDownloadState.Downloading) DownloadType(item, index) else null
-        },
+        downloadStatus.state,
+        downloadStatus.queue.count { it.state != OtherDownloadState.Pending },
+        downloadStatus.queue
+            .filter { it.state != OtherDownloadState.Pending }
+            .mapIndexedNotNull { index, item ->
+                if (item.state == OtherDownloadState.Downloading) DownloadType(item, index) else null
+            },
     )
 }
 
@@ -87,7 +98,9 @@ data class DownloadUpdates(
             Status.Started -> DownloaderState.STARTED
         },
         downloadUpdates.updates.map { DownloadUpdate(it) },
-        downloadUpdates.initial?.mapIndexed { index, item -> DownloadType(item, index) },
+        downloadUpdates.initial
+            ?.filter { it.state != OtherDownloadState.Pending }
+            ?.mapIndexed { index, item -> DownloadType(item, index) },
     )
 }
 
@@ -102,6 +115,8 @@ class DownloadType(
     val position: Int,
     @GraphQLDescription("Error message from the last failed download attempt. Only set when state is ERROR.")
     val errorMessage: String? = null,
+    @GraphQLDescription("Structured error code for parked/error rows (e.g. CLOUDFLARE_BLOCKED, RATE_LIMITED_429, STALLED_20S).")
+    val errorCode: String? = null,
 ) : Node {
     constructor(downloadChapter: DownloadQueueItem, position: Int) : this(
         downloadChapter.chapterId,
@@ -111,11 +126,13 @@ class DownloadType(
             OtherDownloadState.Downloading -> DownloadState.DOWNLOADING
             OtherDownloadState.Finished -> DownloadState.FINISHED
             OtherDownloadState.Error -> DownloadState.ERROR
+            OtherDownloadState.Pending -> DownloadState.QUEUED
         },
         downloadChapter.progress,
         downloadChapter.tries,
         position,
         downloadChapter.errorMessage,
+        downloadChapter.errorCode,
     )
 
     fun manga(dataFetchingEnvironment: DataFetchingEnvironment): CompletableFuture<MangaType> {

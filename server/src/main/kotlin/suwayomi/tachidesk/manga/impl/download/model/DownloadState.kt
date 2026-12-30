@@ -14,4 +14,5 @@ enum class DownloadState(
     Downloading(1),
     Finished(2),
     Error(3),
+    Pending(4),
 }

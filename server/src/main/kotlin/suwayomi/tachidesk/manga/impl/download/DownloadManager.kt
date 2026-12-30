@@ -37,6 +37,7 @@ import suwayomi.tachidesk.manga.impl.download.model.DownloadChapter
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Downloading
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Error
+import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Pending
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Queued
 import suwayomi.tachidesk.manga.impl.download.model.DownloadStatus
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdate
@@ -44,6 +45,9 @@ import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdates
 import suwayomi.tachidesk.manga.impl.download.model.OldDownloadStatus
 import suwayomi.tachidesk.manga.impl.download.model.Status
+import suwayomi.tachidesk.mod.SourcePause
+import suwayomi.tachidesk.mod.SourcePauseRecord
+import suwayomi.tachidesk.mod.SourceRateLimit
 import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.dataclass.MangaDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
@@ -101,8 +105,13 @@ object DownloadManager {
         scope.launch {
             logger.debug { "restoreAndResumeDownloads: Restore download queue..." }
             enqueue(loadDownloadQueue())
+            // Restore manual per-source pause state on restart.
+            val pausedIds = SourcePause.snapshot().map { it.sourceId }.toSet()
+            if (pausedIds.isNotEmpty()) {
+                downloadQueue.filter { it.sourceId in pausedIds && it.state != Finished }.forEach { it.state = Pending }
+            }
 
-            if (downloadQueue.size > 0) {
+            if (downloadQueue.any { it.state != Pending && it.state != Error }) {
                 logger.info { "restoreAndResumeDownloads: Restored download queue, starting downloads..." }
             }
         }
@@ -199,7 +208,7 @@ object DownloadManager {
         OldDownloadStatus(
             status.status,
             run {
-                val items = status.queue
+                val items = status.queue.filter { it.state != Pending }
                 val mangaIds = items.map { it.mangaId }.toSet()
                 val chapterIds = items.map { it.chapterId }.toSet()
                 transaction {
@@ -243,6 +252,12 @@ object DownloadManager {
     private val downloaderWatch = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     init {
+        scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(10_000)
+                runCatching { resumeExpiredPauses() }
+            }
+        }
         serverConfig.subscribeTo(serverConfig.maxSourcesInParallel, { maxSourcesInParallel ->
             val runningDownloaders = downloaders.values.filter { it.isActive }
             var downloadersToStop = runningDownloaders.size - maxSourcesInParallel
@@ -262,12 +277,17 @@ object DownloadManager {
         scope.launch {
             downloaderWatch.sample(1.seconds).collect {
                 val runningDownloaders = downloaders.values.filter { it.isActive }
-                val availableDownloads = downloadQueue.filter { it.state != Error }
+                resumeExpiredPauses()
+                val availableDownloads =
+                    downloadQueue.filter {
+                        it.state != Error && it.state != Pending && !SourcePause.isPaused(it.sourceId)
+                    }
 
                 logger.info {
                     "Running: ${runningDownloaders.size}, " +
                         "Queued: ${availableDownloads.size}, " +
-                        "Failed: ${downloadQueue.size - availableDownloads.size}"
+                        "Pending: ${downloadQueue.count { it.state == Pending }}, " +
+                        "Failed: ${downloadQueue.count { it.state == Error }}"
                 }
 
                 if (runningDownloaders.size < serverConfig.maxSourcesInParallel.value) {
@@ -394,13 +414,55 @@ object DownloadManager {
         addMultipleToQueue(inputPairs)
     }
 
+    private fun chapterIdentityKey(
+        mangaId: Int,
+        chapterNumber: Float,
+        name: String,
+        scanlator: String?,
+    ): String = "$mangaId|$chapterNumber|${name.trim().lowercase()}|${scanlator?.trim()?.lowercase().orEmpty()}"
+
     /**
      * Tries to add multiple inputs to queue
      * If any of inputs was actually added to queue, starts the queue
      */
     private fun addMultipleToQueue(inputs: List<Pair<MangaDataClass, ChapterDataClass>>) {
         val size = downloadQueue.size
-        val addedChapters = inputs.mapNotNull { addToQueue(it.first, it.second) }
+        val queueIds = downloadQueue.map { it.chapterId }
+        val existingIdentities =
+            if (queueIds.isEmpty()) {
+                emptyMap()
+            } else {
+                transaction {
+                    ChapterTable
+                        .select(ChapterTable.id, ChapterTable.manga, ChapterTable.chapter_number, ChapterTable.name, ChapterTable.scanlator)
+                        .where { ChapterTable.id inList queueIds }
+                        .associate { row ->
+                            row[ChapterTable.id].value to
+                                chapterIdentityKey(
+                                    row[ChapterTable.manga].value,
+                                    row[ChapterTable.chapter_number],
+                                    row[ChapterTable.name],
+                                    row[ChapterTable.scanlator],
+                                )
+                        }
+                }
+            }
+        val identityToQueueId = mutableMapOf<String, Int>()
+        downloadQueue.forEach { item ->
+            existingIdentities[item.chapterId]?.let { key -> identityToQueueId.putIfAbsent(key, item.chapterId) }
+        }
+        val accepted = mutableListOf<Pair<MangaDataClass, ChapterDataClass>>()
+        for ((manga, chapter) in inputs) {
+            val key = chapterIdentityKey(manga.id, chapter.chapterNumber, chapter.name, chapter.scanlator)
+            val existingId = identityToQueueId[key]
+            if (existingId != null && existingId != chapter.id) {
+                logger.info { "Skipping duplicate queue chapter ${chapter.id} (already queued as $existingId): ${chapter.name}" }
+                continue
+            }
+            if (existingId == null) identityToQueueId[key] = chapter.id
+            accepted.add(manga to chapter)
+        }
+        val addedChapters = accepted.mapNotNull { addToQueue(it.first, it.second) }
         if (addedChapters.isNotEmpty()) {
             start()
             notifyAllClients(
@@ -448,7 +510,9 @@ object DownloadManager {
 
             downloadChapter.state = Queued
             downloadChapter.progress = 0f
+            downloadChapter.tries = 0
             downloadChapter.errorMessage = null
+            downloadChapter.errorCode = null
 
             return downloadChapter
         }
@@ -550,12 +614,21 @@ object DownloadManager {
 
         require(to >= 0) { "'to' must be over or equal to 0" }
 
-        val download = downloadQueue.find { it.chapterId == chapterId } ?: return null
+        val activeItems = downloadQueue.filter { it.state != Pending }
+        val download = activeItems.find { it.chapterId == chapterId } ?: return null
+        val clampedTo = to.coerceAtMost((activeItems.size - 1).coerceAtLeast(0))
 
-        logger.debug { "reorder download $download from ${downloadQueue.indexOf(download)} to $to" }
+        logger.debug { "reorder download $download from ${downloadQueue.indexOf(download)} to $clampedTo" }
 
-        downloadQueue -= download
-        downloadQueue.add(to, download)
+        downloadQueue.remove(download)
+        val activeWithout = downloadQueue.filter { it.state != Pending }
+        val anchor = activeWithout.getOrNull(clampedTo)
+        val insertAt = if (anchor == null) downloadQueue.size else downloadQueue.indexOf(anchor)
+        if (insertAt in 0..downloadQueue.size) {
+            downloadQueue.add(insertAt, download)
+        } else {
+            downloadQueue.add(download)
+        }
 
         return download
     }
@@ -584,9 +657,131 @@ object DownloadManager {
         logger.debug { "clear" }
 
         stop()
-        val removedDownloads = downloadQueue.toList().map { DownloadUpdate(DownloadUpdateType.DEQUEUED, it, -1) }
-        downloadQueue.clear()
+        val activeItems = downloadQueue.filter { it.state != Pending }
+        val removedDownloads = activeItems.map { DownloadUpdate(DownloadUpdateType.DEQUEUED, it, -1) }
+        downloadQueue.removeAll(activeItems.toSet())
         triggerSaveDownloadQueue()
         notifyAllClients(false, removedDownloads)
+    }
+
+    // ---------- manual per-source pause / pending status (item 16) ----------
+
+    fun pendingCountForSource(sourceId: Long): Int = downloadQueue.count { it.sourceId == sourceId && it.state == Pending }
+
+    fun pendingCount(): Int = downloadQueue.count { it.state == Pending }
+
+    fun pauseSource(
+        sourceId: Long,
+        durationDays: Int,
+        setBy: String? = null,
+        reason: String? = null,
+    ): SourcePauseRecord {
+        val record = SourcePause.pause(sourceId, durationDays, setBy, reason)
+        val pausedItems = downloadQueue.filter { it.sourceId == sourceId && it.state != Finished && it.state != Pending }
+        val updates = pausedItems.map { DownloadUpdate(DownloadUpdateType.DEQUEUED, it, -1) }
+        downloaders[sourceId]?.let { downloader ->
+            scope.launch {
+                runCatching { downloader.stop() }
+                refreshDownloaders()
+            }
+        }
+        pausedItems.forEach {
+            it.state = Pending
+            it.progress = 0f
+            it.errorMessage = null
+            it.errorCode = null
+        }
+        if (pausedItems.isNotEmpty()) {
+            notifyAllClients(false, updates)
+            triggerSaveDownloadQueue()
+        }
+        refreshDownloaders()
+        return record
+    }
+
+    fun resumeSource(sourceId: Long): Int {
+        val removed = SourcePause.resume(sourceId)
+        val resumed = restorePendingForSource(sourceId)
+        if (resumed > 0 || removed) refreshDownloaders()
+        return resumed
+    }
+
+    private fun restorePendingForSource(sourceId: Long): Int {
+        val resumed = downloadQueue.filter { it.sourceId == sourceId && it.state == Pending }
+        if (resumed.isEmpty()) return 0
+        resumed.forEach {
+            it.state = Queued
+            it.progress = 0f
+            it.errorMessage = null
+            it.errorCode = null
+        }
+        val active = downloadQueue.filter { it.state != Pending }
+        val updates =
+            resumed.map { item ->
+                DownloadUpdate(DownloadUpdateType.QUEUED, item, active.indexOf(item).coerceAtLeast(0))
+            }
+        notifyAllClients(false, updates)
+        triggerSaveDownloadQueue()
+        return resumed.size
+    }
+
+    fun resumeExpiredPauses(): Int {
+        val expired = SourcePause.releaseExpired()
+        if (expired.isEmpty()) return 0
+        var resumed = 0
+        expired.forEach { sourceId ->
+            val count = restorePendingForSource(sourceId)
+            if (count > 0) {
+                logger.info { "Auto-resumed ${count} pending chapters for source $sourceId" }
+                resumed += count
+            }
+        }
+        if (resumed > 0) refreshDownloaders()
+        return resumed
+    }
+
+    /** Removes duplicate queue rows sharing manga + chapter number/name + scanlator. */
+    fun dedupeQueue(): Int {
+        val candidates = downloadQueue.filter { it.state != Finished && it.state != Pending }
+        if (candidates.size < 2) return 0
+        val ids = candidates.map { it.chapterId }
+        val identities =
+            transaction {
+                ChapterTable
+                    .select(ChapterTable.id, ChapterTable.manga, ChapterTable.chapter_number, ChapterTable.name, ChapterTable.scanlator)
+                    .where { ChapterTable.id inList ids }
+                    .associate { row ->
+                        row[ChapterTable.id].value to
+                            chapterIdentityKey(
+                                row[ChapterTable.manga].value,
+                                row[ChapterTable.chapter_number],
+                                row[ChapterTable.name],
+                                row[ChapterTable.scanlator],
+                            )
+                    }
+            }
+        val priority = mapOf(Downloading to 4, Queued to 3, Error to 2)
+        val keep = mutableMapOf<String, DownloadQueueItem>()
+        val remove = mutableSetOf<DownloadQueueItem>()
+        candidates.forEach { item ->
+            val key = identities[item.chapterId] ?: return@forEach
+            val current = keep[key]
+            if (current == null) {
+                keep[key] = item
+            } else {
+                val pNew = priority[item.state] ?: 0
+                val pOld = priority[current.state] ?: 0
+                if (pNew > pOld) {
+                    remove.add(current)
+                    keep[key] = item
+                } else {
+                    remove.add(item)
+                }
+            }
+        }
+        if (remove.isEmpty()) return 0
+        val removedIds = dequeue(remove)
+        logger.info { "Deduplicated ${removedIds.size} queue rows (manga/chapter/scanlator identity)" }
+        return removedIds.size
     }
 }

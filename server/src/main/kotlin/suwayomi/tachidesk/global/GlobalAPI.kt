@@ -28,6 +28,12 @@ object GlobalAPI {
         path("mod") {
             post("report", ModController::report)
             get("distribution", ModController::distribution)
+            path("sources") {
+                get("", ModController::sources)
+                post("{sourceId}/pause", ModController::pauseSource)
+                post("{sourceId}/resume", ModController::resumeSource)
+            }
+            post("queue/dedupe", ModController::dedupeQueue)
             path("devices") {
                 get("", ModController::devices)
                 post("{deviceId}/sync", ModController::syncDevice)

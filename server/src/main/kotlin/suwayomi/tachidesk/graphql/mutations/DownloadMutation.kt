@@ -22,6 +22,7 @@ import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.getWithUserData
 import suwayomi.tachidesk.server.JavalinSetup.future
 import suwayomi.tachidesk.server.user.UserPermission
+import java.time.Instant
 import java.util.concurrent.CompletableFuture
 import kotlin.time.Duration.Companion.seconds
 
@@ -353,6 +354,82 @@ class DownloadMutation {
                                 .let { DownloadManager.getStatus() },
                         )
                     },
+            )
+        }
+
+    data class PauseDownloadSourceInput(
+        val clientMutationId: String? = null,
+        val sourceId: String,
+        val durationDays: Int = 1,
+        val reason: String? = null,
+    )
+
+    data class PauseDownloadSourcePayload(
+        val clientMutationId: String?,
+        val sourceId: String,
+        val pausedUntil: String,
+        val pendingCount: Int,
+    )
+
+    @RequireAuth
+    @RequirePermissions(UserPermission.DOWNLOAD_CHAPTERS)
+    fun pauseDownloadSource(
+        @GraphQLIgnore userId: Int,
+        input: PauseDownloadSourceInput,
+    ): CompletableFuture<PauseDownloadSourcePayload?> =
+        future {
+            val sourceId = input.sourceId.toLongOrNull() ?: throw IllegalArgumentException("Invalid sourceId")
+            val record = DownloadManager.pauseSource(sourceId, input.durationDays, setBy = "user:$userId", reason = input.reason)
+            PauseDownloadSourcePayload(
+                clientMutationId = input.clientMutationId,
+                sourceId = sourceId.toString(),
+                pausedUntil = Instant.ofEpochMilli(record.pausedUntilMs).toString(),
+                pendingCount = DownloadManager.pendingCountForSource(sourceId),
+            )
+        }
+
+    data class ResumeDownloadSourceInput(
+        val clientMutationId: String? = null,
+        val sourceId: String,
+    )
+
+    data class ResumeDownloadSourcePayload(
+        val clientMutationId: String?,
+        val sourceId: String,
+        val resumedCount: Int,
+    )
+
+    @RequireAuth
+    @RequirePermissions(UserPermission.DOWNLOAD_CHAPTERS)
+    fun resumeDownloadSource(
+        input: ResumeDownloadSourceInput,
+    ): CompletableFuture<ResumeDownloadSourcePayload?> =
+        future {
+            val sourceId = input.sourceId.toLongOrNull() ?: throw IllegalArgumentException("Invalid sourceId")
+            val resumed = DownloadManager.resumeSource(sourceId)
+            ResumeDownloadSourcePayload(
+                clientMutationId = input.clientMutationId,
+                sourceId = sourceId.toString(),
+                resumedCount = resumed,
+            )
+        }
+
+    data class DedupeDownloadQueueInput(
+        val clientMutationId: String? = null,
+    )
+
+    data class DedupeDownloadQueuePayload(
+        val clientMutationId: String?,
+        val removedCount: Int,
+    )
+
+    @RequireAuth
+    @RequirePermissions(UserPermission.DOWNLOAD_CHAPTERS)
+    fun dedupeDownloadQueue(input: DedupeDownloadQueueInput): CompletableFuture<DedupeDownloadQueuePayload?> =
+        future {
+            DedupeDownloadQueuePayload(
+                clientMutationId = input.clientMutationId,
+                removedCount = DownloadManager.dedupeQueue(),
             )
         }
 

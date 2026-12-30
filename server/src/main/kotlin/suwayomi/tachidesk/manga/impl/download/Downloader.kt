@@ -5,7 +5,7 @@ package suwayomi.tachidesk.manga.impl.download
  *
  * This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
- * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 import eu.kanade.tachiyomi.source.local.LocalSource
 import io.github.oshai.kotlinlogging.KLogger
@@ -31,17 +31,21 @@ import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Downloading
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Error
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Finished
+import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Pending
 import suwayomi.tachidesk.manga.impl.download.model.DownloadState.Queued
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdate
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.ERROR
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.FINISHED
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.PAUSED
+import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.POSITION
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.PROGRESS
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.STOPPED
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
+import suwayomi.tachidesk.mod.SourcePause
 import suwayomi.tachidesk.mod.SourceRateLimit
+import suwayomi.tachidesk.mod.SourceStallException
 import java.util.concurrent.CopyOnWriteArrayList
 
 class Downloader(
@@ -51,16 +55,17 @@ class Downloader(
     private val notifier: (immediate: Boolean, download: DownloadUpdate?) -> Unit,
     private val onComplete: () -> Unit,
     private val onDownloadFinished: () -> Unit,
+    private val chapterPauseMs: Long = CHAPTER_PAUSE_MS,
+    private val seriesPauseMs: Long = SERIES_PAUSE_MS,
 ) {
     companion object {
-        private const val MAX_RETRIES = 3
+        const val CHAPTER_PAUSE_MS = 5_000L
+        const val SERIES_PAUSE_MS = 60_000L
     }
 
     private val logger = KotlinLogging.logger("${Downloader::class.java.name} source($sourceId)")
 
     private var job: Job? = null
-    private val availableSourceDownloads
-        get() = downloadQueue.filter { it.sourceId == sourceId }
 
     class StopDownloadException : Exception("Cancelled download")
 
@@ -72,8 +77,9 @@ class Downloader(
         immediate: Boolean,
         update: DownloadUpdate? = null,
     ) {
+        if (update?.downloadQueueItem?.state == Pending) return
         val isDownloadCanceled = !downloadQueue.contains(update?.downloadQueueItem)
-        if (isDownloadCanceled) {
+        if (isDownloadCanceled && update?.type != DownloadUpdateType.DEQUEUED) {
             return
         }
 
@@ -93,10 +99,16 @@ class Downloader(
         download: DownloadQueueItem?,
         immediate: Boolean,
     ) {
+        if (SourcePause.isPaused(sourceId)) throw PauseDownloadException()
         notify(immediate, type, download)
         currentCoroutineContext().ensureActive()
-        if (download != null && download != availableSourceDownloads.firstOrNull { it.state != Error }) {
+        val candidates =
+            downloadQueue.filter {
+                it.sourceId == sourceId && (it.state == Queued || it.state == Downloading)
+            }
+        if (download != null && download != candidates.firstOrNull()) {
             if (download in downloadQueue) {
+                if (download.state == Pending || SourcePause.isPaused(sourceId)) throw PauseDownloadException()
                 throw PauseDownloadException()
             } else {
                 throw StopDownloadException()
@@ -142,19 +154,46 @@ class Downloader(
     }
 
     private suspend fun run() {
+        var currentSeriesId: Int? = null
+        var pauseBeforeNext = 0L
         while (downloadQueue.isNotEmpty() && currentCoroutineContext().isActive) {
+            if (SourcePause.isPaused(sourceId)) {
+                logger.debug { "source $sourceId is manually paused; stopping downloader" }
+                break
+            }
             val cooldown = SourceRateLimit.remainingMs(sourceId)
             if (cooldown > 0) {
-                // Park this source during upstream rate-limit backoff instead of retrying every chapter.
-                delay(cooldown.coerceAtMost(5_000L))
+                logger.info {
+                    "source($sourceId) parked for ${cooldown}ms: ${SourceRateLimit.errorMessageFor(sourceId) ?: "backoff"}"
+                }
+                delay(cooldown)
                 continue
             }
-            val download =
-                availableSourceDownloads.firstOrNull {
-                    (it.state == Queued || it.state == Finished || (it.state == Error && it.tries < MAX_RETRIES))
-                } ?: break
+            val candidates =
+                downloadQueue.filter {
+                    it.sourceId == sourceId && (it.state == Queued || it.state == Downloading)
+                }
+            if (candidates.isEmpty()) break
 
-            val logContext = "${logger.name} - downloadChapter($download))"
+            // One series per source at a time: finish the current series before switching.
+            var switchedSeries = false
+            var download = currentSeriesId?.let { seriesId -> candidates.firstOrNull { it.mangaId == seriesId } }
+            if (download == null) {
+                val nextSeries = candidates.first().mangaId
+                switchedSeries = currentSeriesId != null && currentSeriesId != nextSeries
+                if (switchedSeries) {
+                    delay(seriesPauseMs)
+                } else if (pauseBeforeNext > 0) {
+                    delay(pauseBeforeNext)
+                }
+                currentSeriesId = nextSeries
+                download = candidates.first { it.mangaId == nextSeries }
+            } else if (pauseBeforeNext > 0) {
+                delay(pauseBeforeNext)
+            }
+            pauseBeforeNext = 0L
+
+            val logContext = "${logger.name} - downloadChapter($download)"
             val downloadLogger = KotlinLogging.logger(logContext)
 
             // Skip local source downloads
@@ -165,9 +204,6 @@ class Downloader(
 
             downloadLogger.debug { "start" }
 
-            // handle cases were the downloader was stopped before the finished download could be removed from the queue
-            // otherwise, it will create an endless loop, due to never removing the finished chapter and thinking that the
-            // current download chapter was moved down in the queue
             if (download.state == Finished) {
                 finishDownload(downloadLogger, download)
                 break
@@ -176,6 +212,7 @@ class Downloader(
             try {
                 download.state = Downloading
                 download.errorMessage = null
+                download.errorCode = null
                 step(PROGRESS, download, true)
 
                 val chapter = getChapterDownloadReadyById(0, download.chapterId)
@@ -217,41 +254,69 @@ class Downloader(
                 }
                 finishDownload(downloadLogger, download)
                 SourceRateLimit.noteSuccess(sourceId)
-                delay(300)
+                pauseBeforeNext = chapterPauseMs
             } catch (e: CancellationException) {
                 downloadLogger.debug { "Downloader was stopped" }
-                availableSourceDownloads.filter { it.state == Downloading }.forEach { it.state = Queued }
-                notify(false, STOPPED, download)
-            } catch (e: StopDownloadException) {
-                downloadLogger.debug { "Download was dequeued" }
+                if (download.state == Downloading) {
+                    download.state = if (SourcePause.isPaused(sourceId)) Pending else Queued
+                }
+                if (download.state != Pending) notify(false, STOPPED, download)
+                throw e
             } catch (e: PauseDownloadException) {
                 downloadLogger.debug { "paused" }
+                val paused = SourcePause.isPaused(sourceId)
+                download.state = if (paused) Pending else Queued
+                if (!paused) notify(false, PAUSED, download)
+                if (paused) break
+            } catch (e: StopDownloadException) {
+                downloadLogger.debug { "Download was dequeued" }
+            } catch (e: SourceStallException) {
+                // 20 s zero activity: move the chapter to the end and immediately continue.
+                downloadLogger.warn { "stalled: ${e.message}; moving chapter ${download.chapterId} to end of queue" }
                 download.state = Queued
-                notify(false, PAUSED, download)
+                download.progress = 0f
+                download.errorCode = SourceRateLimit.Kind.STALLED.code
+                download.errorMessage = SourceRateLimit.describe(SourceRateLimit.Kind.STALLED, 0)
+                if (downloadQueue.remove(download)) {
+                    downloadQueue.add(download)
+                }
+                notify(false, POSITION, download)
             } catch (e: EmptyChapterException) {
-                downloadLogger.warn(e) { "failed due to" }
-                download.tries = MAX_RETRIES
-                download.errorMessage = e.message ?: e::class.simpleName
+                downloadLogger.warn(e) { "failed due to empty chapter" }
+                download.errorCode = SourceRateLimit.Kind.MISSING.code
+                download.errorMessage = SourceRateLimit.describe(SourceRateLimit.Kind.MISSING, 0)
                 download.state = Error
                 notify(false, ERROR, download)
+                pauseBeforeNext = chapterPauseMs
             } catch (e: Exception) {
-                if (SourceRateLimit.noteThrowable(sourceId, e)) {
-                    // Keep the chapter queued; the loop sleeps until the source cooldown expires.
-                    download.state = Queued
-                    download.errorMessage = e.message ?: e::class.simpleName
-                    downloadLogger.warn {
-                        "rate limited (${e.message}); pausing source ${SourceRateLimit.remainingMs(sourceId)}ms"
-                    }
-                    notify(false, PROGRESS, download)
-                } else {
+                if (SourcePause.isPaused(sourceId)) {
+                    download.state = Pending
+                    break
+                }
+                val failure = SourceRateLimit.classify(e)
+                if (!failure.park) {
                     downloadLogger.warn(e) { "failed due to" }
+                    download.errorCode = failure.kind.code
+                    download.errorMessage = SourceRateLimit.describe(failure.kind, 0)
+                    download.state = Error
+                    notify(false, ERROR, download)
+                    pauseBeforeNext = chapterPauseMs
+                } else {
+                    SourceRateLimit.noteThrowable(sourceId, e)
+                    val message =
+                        SourceRateLimit.errorMessageFor(sourceId)
+                            ?: SourceRateLimit.describe(
+                                failure.kind,
+                                System.currentTimeMillis() + SourceRateLimit.baseWaitMs(failure.kind, 1, failure.retryAfterMs),
+                                failure.retryAfterMs,
+                            )
+                    downloadLogger.warn { "parked source ($message): ${e.message}" }
                     download.tries++
-                    download.errorMessage = e.message ?: e::class.simpleName
                     download.state = Queued
-                    if (download.tries >= MAX_RETRIES) {
-                        download.state = Error
-                        notify(false, ERROR, download)
-                    }
+                    download.progress = 0f
+                    download.errorCode = failure.kind.code
+                    download.errorMessage = message
+                    notify(false, PROGRESS, download)
                 }
             }
         }

@@ -44,6 +44,7 @@ import suwayomi.tachidesk.i18n.LocalizationHelper
 import suwayomi.tachidesk.i18n.MR
 import suwayomi.tachidesk.manga.MangaAPI
 import suwayomi.tachidesk.manga.impl.util.network.isHostUnreachable
+import suwayomi.tachidesk.mod.SourceRateLimit
 import suwayomi.tachidesk.opds.OpdsAPI
 import suwayomi.tachidesk.server.user.ForbiddenException
 import suwayomi.tachidesk.server.user.UnauthorizedException
@@ -433,7 +434,10 @@ object JavalinSetup {
         } else {
             status(HttpStatus.FAILED_DEPENDENCY)
         }
-        result(message ?: "Source request failed")
+        val cooldownSec = SourceRateLimit.longestRemainingSeconds()
+        if (cooldownSec > 0) header("Retry-After", cooldownSec.toString())
+        val parked = SourceRateLimit.snapshot().firstOrNull()
+        result(message ?: parked?.message ?: "Source request failed")
     }
 
     private val PATH_PAGE_PATTERN = Regex("^/api/v1/manga/\\d+/chapter/\\d+/page/\\d+/?$")

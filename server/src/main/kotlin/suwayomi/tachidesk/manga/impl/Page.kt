@@ -26,6 +26,7 @@ import suwayomi.tachidesk.manga.impl.util.source.GetSource.getSourceOrNull
 import suwayomi.tachidesk.manga.impl.util.storage.ImageResponse.getImageResponse
 import suwayomi.tachidesk.manga.impl.util.storage.ImageUtil
 import suwayomi.tachidesk.mod.ModDistribution
+import suwayomi.tachidesk.mod.SourceGate
 import suwayomi.tachidesk.mod.SourceRateLimit
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
@@ -57,7 +58,7 @@ object Page {
         if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
         if (page.imageUrl == null) {
             try {
-                page.imageUrl = source.getImageUrl(page)
+                page.imageUrl = SourceGate.withStallTimeout { source.getImageUrl(page) }
                 SourceRateLimit.noteSuccess(source.id)
             } catch (e: Exception) {
                 SourceRateLimit.noteThrowable(source.id, e)
@@ -135,33 +136,35 @@ object Page {
             return imageFile.inputStream() to (ImageUtil.findImageType { imageFile.inputStream() }?.mime ?: "image/jpeg")
         }
 
-        val source = getSourceOrNull(mangaEntry[MangaTable.sourceReference])!!
-        source as HttpSource
-        if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
+        val source = getSourceOrNull(mangaEntry[MangaTable.sourceReference])!! as HttpSource
 
-        if (pageEntry[PageTable.imageUrl] == null) {
-            val trueImageUrl = getTrueImageUrl(tachiyomiPage, source)
-            transaction {
-                PageTable.update({ (PageTable.chapter eq chapterId) and (PageTable.index eq index) }) {
-                    it[imageUrl] = trueImageUrl
+        // One shared per-source permit for image-url resolution + image fetch.
+        return SourceGate.withSourcePermit(source.id) {
+            if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
+
+            if (pageEntry[PageTable.imageUrl] == null) {
+                val trueImageUrl = getTrueImageUrl(tachiyomiPage, source)
+                transaction {
+                    PageTable.update({ (PageTable.chapter eq chapterId) and (PageTable.index eq index) }) {
+                        it[imageUrl] = trueImageUrl
+                    }
                 }
             }
-        }
 
-        val fileName = getPageName(index, chapterEntry[ChapterTable.pageCount])
+            val fileName = getPageName(index, chapterEntry[ChapterTable.pageCount])
+            val cacheSaveDir = getChapterCachePath(mangaId, chapterId)
 
-        val cacheSaveDir = getChapterCachePath(mangaId, chapterId)
-
-        // Note: don't care about invalidating cache because OS cache is not permanent
-        onRoute?.invoke("source_online")
-        if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
-        return try {
-            getImageResponse(cacheSaveDir, fileName) {
-                source.getImage(tachiyomiPage)
-            }.also { SourceRateLimit.noteSuccess(source.id) }
-        } catch (e: Exception) {
-            SourceRateLimit.noteThrowable(source.id, e)
-            throw e
+            // Note: don't care about invalidating cache because OS cache is not permanent
+            onRoute?.invoke("source_online")
+            if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
+            try {
+                getImageResponse(cacheSaveDir, fileName) {
+                    source.getImage(tachiyomiPage)
+                }.also { SourceRateLimit.noteSuccess(source.id) }
+            } catch (e: Exception) {
+                SourceRateLimit.noteThrowable(source.id, e)
+                throw e
+            }
         }
     }
 

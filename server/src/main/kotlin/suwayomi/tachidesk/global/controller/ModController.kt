@@ -14,6 +14,8 @@ import io.javalin.http.HttpStatus
 import io.javalin.json.fromJsonString
 import suwayomi.tachidesk.manga.impl.download.DownloadManager
 import suwayomi.tachidesk.mod.ModDistribution
+import suwayomi.tachidesk.mod.SourcePause
+import suwayomi.tachidesk.mod.SourceRateLimit
 import suwayomi.tachidesk.server.ApplicationDirs
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.JavalinSetup.getAttribute
@@ -37,7 +39,7 @@ import java.time.Instant
  *  - GET  /api/v1/mod/distribution: outbound page/archive activity for this user; ?view=html renders a page.
  */
 object ModController {
-    const val MOD_VERSION = "1.0.0-mod.3.1"
+    const val MOD_VERSION = "1.0.0-mod.3.2"
     const val MOD_API_VERSION = 2
     val MOD_CAPABILITIES =
         listOf(
@@ -53,6 +55,10 @@ object ModController {
             "routeClassification",
             "archiveMetrics",
             "deviceRename",
+            "sourcePacing",
+            "sourcePause",
+            "downloadQueueSummary",
+            "queueDedupe",
         )
     private const val ONLINE_WINDOW_SECONDS = 300L
     private val logger = KotlinLogging.logger {}
@@ -497,6 +503,91 @@ object ModController {
         ctx.json(devicesResponse(user))
     }
 
+    data class ModPauseSourceRequest(
+        val days: Int = 1,
+        val reason: String? = null,
+    )
+
+    fun sources(ctx: Context) {
+        userId(ctx)
+        ctx.json(sourceStatesResponse())
+    }
+
+    fun pauseSource(ctx: Context) {
+        val uid = userId(ctx)
+        val sourceId = ctx.pathParam("sourceId").toLongOrNull()
+        if (sourceId == null) {
+            ctx.status(HttpStatus.BAD_REQUEST).json(mapOf("ok" to false, "error" to "invalid sourceId"))
+            return
+        }
+        val req =
+            try {
+                ctx.jsonMapper().fromJsonString<ModPauseSourceRequest>(ctx.body().ifBlank { "{}" })
+            } catch (_: Exception) {
+                ModPauseSourceRequest()
+            }
+        val record = DownloadManager.pauseSource(sourceId, req.days.coerceIn(1, 30), setBy = "user:$uid", reason = req.reason)
+        ctx.json(
+            mapOf(
+                "ok" to true,
+                "sourceId" to sourceId.toString(),
+                "pausedUntilMs" to record.pausedUntilMs,
+                "pendingCount" to DownloadManager.pendingCountForSource(sourceId),
+            ),
+        )
+    }
+
+    fun resumeSource(ctx: Context) {
+        val uid = userId(ctx)
+        val sourceId = ctx.pathParam("sourceId").toLongOrNull()
+        if (sourceId == null) {
+            ctx.status(HttpStatus.BAD_REQUEST).json(mapOf("ok" to false, "error" to "invalid sourceId"))
+            return
+        }
+        val resumed = DownloadManager.resumeSource(sourceId)
+        ctx.json(mapOf("ok" to true, "sourceId" to sourceId.toString(), "resumedCount" to resumed))
+    }
+
+    fun dedupeQueue(ctx: Context) {
+        userId(ctx)
+        ctx.json(mapOf("ok" to true, "removed" to DownloadManager.dedupeQueue()))
+    }
+
+    private fun sourceStatesResponse(): List<Map<String, Any?>> {
+        DownloadManager.resumeExpiredPauses()
+        val pauses = SourcePause.snapshot().associateBy { it.sourceId }
+        val parks = SourceRateLimit.snapshot().associateBy { it.sourceId }
+        val ids = (pauses.keys + parks.keys).sorted()
+        return ids.map { sourceId ->
+            val pause = pauses[sourceId]
+            val park = parks[sourceId]
+            val name =
+                runCatching {
+                    kotlinx.coroutines.runBlocking {
+                        suwayomi.tachidesk.manga.impl.util.source.GetSource.getSourceOrNull(sourceId)?.name
+                    }
+                }.getOrNull()
+            mapOf(
+                "sourceId" to sourceId.toString(),
+                "sourceName" to name,
+                "paused" to (pause != null),
+                "pausedAt" to pause?.let { Instant.ofEpochMilli(it.pausedAtMs).toString() },
+                "pausedUntil" to pause?.let { Instant.ofEpochMilli(it.pausedUntilMs).toString() },
+                "pausedUntilMs" to pause?.pausedUntilMs,
+                "pendingCount" to DownloadManager.pendingCountForSource(sourceId),
+                "setBy" to pause?.setBy,
+                "reason" to pause?.reason,
+                "parked" to (park != null),
+                "parkStatus" to park?.status,
+                "parkKind" to park?.kind,
+                "parkErrorCode" to park?.errorCode,
+                "parkUntil" to park?.let { Instant.ofEpochMilli(it.untilMs).toString() },
+                "parkUntilMs" to park?.untilMs,
+                "parkMessage" to park?.message,
+            )
+        }
+    }
+
     fun distribution(ctx: Context) {
         val uid = userId(ctx)
         val userState = loadUserState(uid)
@@ -506,6 +597,7 @@ object ModController {
                 "distribution" to ModDistribution.snapshot(uid),
                 "devices" to devicesResponse(userState).devices,
                 "archiveCache" to readArchiveMetrics(),
+                "sources" to sourceStatesResponse(),
             )
         if (ctx.queryParam("view") == "html") {
             val embedded = mapper.writeValueAsString(snapshot).replace("</", "<\\/")
