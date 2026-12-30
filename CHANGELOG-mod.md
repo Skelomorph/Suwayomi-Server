@@ -3,6 +3,12 @@
 Unofficial community mod of [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server).
 Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 
+## Unreleased (branch test build; not a GitHub release)
+
+### New Features
+- **Lightweight queue summary**: new `downloadQueueSummary` GraphQL query returns the downloader state, total queue count, and only the actively downloading items (`DownloadType`), letting the client's Active Server tab refresh without transferring the full queue.
+- **Nightly pre-release workflow**: `.github/workflows/nightly-prerelease.yml` publishes `nightly-YYYYMMDD-<sha>` GitHub pre-releases with the server JAR when `master` changed since the last nightly; never updates Docker `:latest`.
+
 ## Server Mod 3.1 - `v1.0.0-mod.3.1` - 2026-12-30
 
 ### Bug Fixes
