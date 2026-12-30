@@ -6,8 +6,11 @@ Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 ## Unreleased (branch test build; not a GitHub release)
 
 ### New Features
-- **Lightweight queue summary**: new `downloadQueueSummary` GraphQL query returns the downloader state, total queue count, and only the actively downloading items (`DownloadType`), letting the client's Active Server tab refresh without transferring the full queue.
-- **Nightly pre-release workflow**: `.github/workflows/nightly-prerelease.yml` publishes `nightly-YYYYMMDD-<sha>` GitHub pre-releases with the server JAR when `master` changed since the last nightly; never updates Docker `:latest`.
+- **Lightweight queue summary**: new `downloadQueueSummary` GraphQL query returns the downloader state, total queue count, pending count, paused sources, and only the actively downloading items (`DownloadType`), letting Active Server refresh without transferring the full queue.
+- **Per-source pacing & stall guard (items 13/14):** shared per-source gate (1 in-flight permit across downloader + on-demand page serving + page-list metadata), one series per source with 5 s chapter pause / 60 s series-switch pause, 20 s zero-activity stall watchdog (`StallGuardedInputStream`) that moves stalled chapters to the end of the queue while allowing slow-but-progressing transfers, error-class specific persistent backoff (`source-cooldown.json`), structured error code/message on queue rows, `Retry-After` on 503/cooldown responses, ±15% jitter, configurable `SUWAYOMI_MOD_MAX_QUEUE` backpressure, enqueue dedupe by manga + chapter number/name + scanlator, dedupe mutation/REST.
+- **Manual per-source pause (item 16):** persisted `<dataRoot>/mod-state/source-pause.json` (1–30 days, early resume, auto-expiry); paused chapters move to internal Pending state hidden from old-client queue/summary responses and preserved in order; GraphQL pause/resume mutations; REST `/api/v1/mod/sources`, `/pause`, `/resume`; `downloadQueueSummary` pending/paused fields; throttle/retry scripts and widget/Distribution expose paused/parked/pending state; `retryDownloadChapter` manual retry clears source park/pause.
+- **Host toolkit:** `throttle_downloads.py` (source parks/paused/pending/stalled status), `retry_failed_downloads.py` (skips parked/paused sources), new `extras/archive-toolkit/retry_failed_downloads.py`; widget shows source status/pending/parked.
+- **CI:** `mod-tests.yml` runs server mod unit tests on push; `nightly-prerelease.yml` publishes `nightly-YYYYMMDD-<sha>` pre-releases with the JAR when `master` changed since the last nightly; never updates Docker `:latest`.
 
 ## Server Mod 3.1 - `v1.0.0-mod.3.1` - 2026-12-30
 
