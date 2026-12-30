@@ -385,9 +385,9 @@ def main():
     elif used >= max_used or free <= min_free:
         act = "stop" if state != "STOPPED" else "idle"
         reason = "disk-guard(used=%.2fGiB,free=%dMiB)" % (used / 1024 ** 3, free // (1024 ** 2))
-    elif cooldown_ms > 0:
-        act = "stop" if state != "STOPPED" else "idle"
-        reason = "source-cooldown(%ds)" % ((cooldown_ms + 999) // 1000)
+    elif state != "STARTED" and cooldown_ms > 0:
+        act = "idle"
+        reason = "source-cooldown-hold(%ds)" % ((cooldown_ms + 999) // 1000)
     elif state != "STARTED" and (used > restart_used or free < restart_free):
         act = "idle"
         reason = "disk-guard-hold(used=%.2fGiB,free=%dMiB,restart=%dMiB)" % (
