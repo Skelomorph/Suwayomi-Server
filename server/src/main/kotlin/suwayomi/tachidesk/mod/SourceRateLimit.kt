@@ -23,12 +23,14 @@ object SourceRateLimit {
     )
 
     private const val BASE_429_MS = 30_000L
+    private const val BASE_BLOCKED_MS = 60_000L
     private const val BASE_ORIGIN_MS = 20_000L
     private const val MAX_MS = 300_000L
     private val entries = ConcurrentHashMap<Long, Entry>()
     private val statusRegex = Regex("""(?:HTTP error|request error!|HTTP)\s*(\d{3})""")
 
-    private val rateLimitStatuses = setOf(429, 521, 522, 523, 524)
+    // 403 is commonly a blocked/broken source; parking it prevents thousands of rapid failures.
+    private val rateLimitStatuses = setOf(403, 429, 521, 522, 523, 524)
 
     private fun now(): Long = System.currentTimeMillis()
 
@@ -75,7 +77,12 @@ object SourceRateLimit {
         synchronized(entry) {
             if (entry.untilMs > current) return false
             entry.failures += 1
-            val base = if (status == 429) BASE_429_MS else BASE_ORIGIN_MS
+            val base =
+                when (status) {
+                    429 -> BASE_429_MS
+                    403 -> BASE_BLOCKED_MS
+                    else -> BASE_ORIGIN_MS
+                }
             val shift = (entry.failures - 1).coerceIn(0, 4)
             val wait = (base shl shift).coerceAtMost(MAX_MS)
             entry.untilMs = current + wait

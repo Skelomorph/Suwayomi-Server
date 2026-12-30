@@ -27,6 +27,7 @@ class SourceRateLimitTest {
         assertEquals(429, SourceRateLimit.statusFrom(IllegalStateException(HttpException(429))))
         assertEquals(521, SourceRateLimit.statusFrom(RuntimeException("HTTP error 521")))
         assertEquals(429, SourceRateLimit.statusFrom(RuntimeException("request error! 429")))
+        assertEquals(403, SourceRateLimit.statusFrom(RuntimeException("HTTP error 403")))
         assertEquals(null, SourceRateLimit.statusFrom(RuntimeException("request error! 500")))
         SourceRateLimit.clearForTest()
         assertTrue(SourceRateLimit.noteThrowable(7, RuntimeException("request error! 521")))
