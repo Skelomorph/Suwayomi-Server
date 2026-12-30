@@ -130,7 +130,8 @@ Private deployments may have their own jar mount, guard script and reverse proxy
   Docker/runtime checks, and live health checks where applicable.
 ## Release cadence and test builds
 
-- Routine fixes go to the branch and are validated by branch CI artifacts (APK/jar) or local VM builds (IPAs); no GitHub tag or release for routine testing.
-- Formal GitHub releases (and Docker `:latest` for the server) are batched every **2-3 days** unless there is a major feature change, security issue, outage, or regression hotfix that cannot wait.
-- Keep an Unreleased/batch changelog section and bump the version only when cutting the batched release. Hotfix tags are only for critical outage/regression/data-loss/security/unusable-release cases and must state why in the changelog.
-- Branch CI builds are test-only artifacts, not official releases, and must not move `:latest`.
+- **Daily changes -> CI artifacts only:** branch pushes build the server `jar` artifact; no tag or release for routine testing. Artifacts require a GitHub login to download and expire (~90 days).
+- **Nightly pre-release:** `.github/workflows/nightly-prerelease.yml` runs nightly (08:00 UTC), skips when HEAD matches the last `nightly-*` pre-release, otherwise publishes a `nightly-YYYYMMDD-<shortsha>` **pre-release** with the server fat JAR. Pre-releases are never GitHub Latest and must never update Docker `:latest`; the workflow keeps only the newest two nightly pre-releases.
+- **Formal releases only when** approved, a critical/major bug fix cannot wait, or a whole batch of changes is ready. Formal releases use `v*` tags (`v1.0.0-mod.N`) with single-section release notes from `scripts/release-notes.py`; only formal releases may update Docker `:latest`. Keep an Unreleased/batch changelog section and bump the version only then.
+- Hotfix tags are only for critical outage/regression/data-loss/security/unusable-release cases and must state why in the changelog.
+- `nightly-*` tags and branch CI builds are test-only and must not trigger formal release or Docker `:latest` jobs.

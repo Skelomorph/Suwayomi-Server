@@ -1,0 +1,122 @@
+name: Nightly Pre-release
+
+on:
+  schedule:
+    # 08:00 UTC nightly; skips when there are no new commits since the last nightly.
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: nightly-prerelease
+  cancel-in-progress: false
+
+jobs:
+  jar-nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for changes since last nightly
+        id: changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git fetch --tags --force >/dev/null 2>&1 || true
+          last=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.tagName | startswith("nightly-")))] | sort_by(.createdAt) | reverse | .[0].tagName // ""')
+          last_sha=""
+          changed=true
+          if [ -n "$last" ]; then
+            last_sha=$(git rev-list -n 1 "$last" 2>/dev/null || true)
+            if [ -n "$last_sha" ] && [ "$last_sha" = "$GITHUB_SHA" ]; then
+              changed=false
+            fi
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "last_tag=$last" >> "$GITHUB_OUTPUT"
+          echo "last_sha=$last_sha" >> "$GITHUB_OUTPUT"
+          echo "nightly_date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "Nightly changes: $changed (last=${last:-none})"
+
+      - name: Set up JDK
+        if: steps.changes.outputs.changed == 'true'
+        uses: actions/setup-java@v6
+        with:
+          java-version: '25'
+          distribution: 'zulu'
+
+      - name: Setup Gradle
+        if: steps.changes.outputs.changed == 'true'
+        uses: gradle/actions/setup-gradle@v5
+
+      - name: Build Jar
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          ProductBuildType: "Preview"
+        run: |
+          mkdir -p ~/.gradle
+          cp .github/runner-files/ci-gradle.properties ~/.gradle/gradle.properties
+          ./gradlew :server:shadowJar --stacktrace
+
+      - name: Publish nightly pre-release
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LAST_TAG: ${{ steps.changes.outputs.last_tag }}
+          LAST_SHA: ${{ steps.changes.outputs.last_sha }}
+          NIGHTLY_DATE: ${{ steps.changes.outputs.nightly_date }}
+        run: |
+          set -euo pipefail
+          TAG="nightly-${NIGHTLY_DATE}-${GITHUB_SHA::7}"
+          JAR="$(ls server/build/*.jar | head -1)"
+          ASSET="Suwayomi-Server-Mod-nightly-${NIGHTLY_DATE}-${GITHUB_SHA::7}.jar"
+          cp "$JAR" "$ASSET"
+          NOTES="$(mktemp)"
+          cat > "$NOTES" <<EOF
+          Automated nightly server test build for testers (not a formal release).
+
+          - Commit: \`${GITHUB_SHA}\`
+          - Branch: \`${GITHUB_REF_NAME}\`
+          - Built: $(date -u +%FT%TZ)
+          - Artifact: fat JAR (\`${ASSET}\`). Docker \`:latest\` is not updated by nightly builds.
+          EOF
+          {
+            echo
+            if [ -n "${LAST_SHA:-}" ] && [ -n "${LAST_TAG:-}" ]; then
+              echo "### Changes since ${LAST_TAG}"
+              echo '```'
+              git log --oneline --no-decorate "${LAST_SHA}..HEAD" | head -60 || true
+              echo '```'
+            else
+              echo "### Recent commits"
+              echo '```'
+              git log --oneline --no-decorate -n 25
+              echo '```'
+            fi
+          } >> "$NOTES"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$ASSET" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Nightly Server Test Build $(date -u +%F)" \
+              --notes-file "$NOTES" \
+              --prerelease
+          fi
+          # Keep only the newest two nightly pre-releases (and their tags).
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.tagName | startswith("nightly-")))] | sort_by(.createdAt) | reverse | .[2:] | .[].tagName' \
+            | while read -r old; do
+                [ -z "$old" ] && continue
+                gh release delete "$old" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+              done
