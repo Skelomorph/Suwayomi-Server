@@ -707,6 +707,28 @@ object DownloadManager {
         return resumed
     }
 
+    /** Manual retry for one chapter: clears source park/pause, requeues, starts now. */
+    fun retryChapter(chapterId: Int): Boolean {
+        val item = downloadQueue.firstOrNull { it.chapterId == chapterId } ?: return false
+        val sourceId = item.sourceId
+        SourceRateLimit.noteSuccess(sourceId)
+        val paused = SourcePause.isPaused(sourceId)
+        if (paused) {
+            SourcePause.resume(sourceId)
+            restorePendingForSource(sourceId)
+        }
+        item.state = Queued
+        item.progress = 0f
+        item.tries = 0
+        item.errorMessage = null
+        item.errorCode = null
+        val active = downloadQueue.filter { it.state != Pending }
+        notifyAllClients(false, listOf(DownloadUpdate(DownloadUpdateType.QUEUED, item, active.indexOf(item).coerceAtLeast(0))))
+        triggerSaveDownloadQueue()
+        refreshDownloaders()
+        return true
+    }
+
     private fun restorePendingForSource(sourceId: Long): Int {
         val resumed = downloadQueue.filter { it.sourceId == sourceId && it.state == Pending }
         if (resumed.isEmpty()) return 0

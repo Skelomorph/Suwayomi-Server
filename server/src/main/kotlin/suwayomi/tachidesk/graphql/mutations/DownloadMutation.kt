@@ -414,6 +414,26 @@ class DownloadMutation {
             )
         }
 
+    data class RetryDownloadChapterInput(
+        val clientMutationId: String? = null,
+        val chapterId: Int,
+    )
+
+    data class RetryDownloadChapterPayload(
+        val clientMutationId: String?,
+        val ok: Boolean,
+    )
+
+    @RequireAuth
+    @RequirePermissions(UserPermission.DOWNLOAD_CHAPTERS)
+    fun retryDownloadChapter(input: RetryDownloadChapterInput): CompletableFuture<RetryDownloadChapterPayload?> =
+        future {
+            RetryDownloadChapterPayload(
+                clientMutationId = input.clientMutationId,
+                ok = DownloadManager.retryChapter(input.chapterId),
+            )
+        }
+
     data class DedupeDownloadQueueInput(
         val clientMutationId: String? = null,
     )
