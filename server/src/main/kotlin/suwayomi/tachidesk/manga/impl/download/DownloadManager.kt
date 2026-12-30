@@ -66,6 +66,28 @@ import kotlin.time.Duration.Companion.seconds
 
 private val logger = KotlinLogging.logger {}
 
+/**
+ * Picks source ids to start without letting manually paused or cooling-down (parked) sources
+ * consume parallel downloader slots. Exposed for tests.
+ */
+internal fun selectSourcesToStart(
+    queuedSourceIds: List<Long>,
+    activeSourceIds: Set<Long>,
+    coolingSourceIds: Set<Long>,
+    pausedSourceIds: Set<Long>,
+    maxParallel: Int,
+): List<Long> {
+    val occupied = activeSourceIds.count { it !in coolingSourceIds && it !in pausedSourceIds }
+    val slots = (maxParallel - occupied).coerceAtLeast(0)
+    if (slots == 0) return emptyList()
+    return queuedSourceIds
+        .asSequence()
+        .distinct()
+        .filter { it !in activeSourceIds && it !in coolingSourceIds && it !in pausedSourceIds }
+        .take(slots)
+        .toList()
+}
+
 @OptIn(FlowPreview::class)
 object DownloadManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -255,8 +277,12 @@ object DownloadManager {
     init {
         scope.launch {
             while (true) {
-                kotlinx.coroutines.delay(10_000)
-                runCatching { resumeExpiredPauses() }
+                kotlinx.coroutines.delay(5_000)
+                runCatching {
+                    resumeExpiredPauses()
+                    // Wakes sources whose park/cooldown expired while their downloader was stopped.
+                    refreshDownloaders()
+                }
             }
         }
         serverConfig.subscribeTo(serverConfig.maxSourcesInParallel, { maxSourcesInParallel ->
@@ -277,32 +303,32 @@ object DownloadManager {
 
         scope.launch {
             downloaderWatch.sample(1.seconds).collect {
-                val runningDownloaders = downloaders.values.filter { it.isActive }
                 resumeExpiredPauses()
+                val activeSourceIds = downloaders.values.filter { it.isActive }.map { it.sourceId }.toSet()
+                val coolingSourceIds = SourceRateLimit.snapshot().map { it.sourceId }.toSet()
+                val pausedSourceIds = SourcePause.snapshot().map { it.sourceId }.toSet()
                 val availableDownloads =
                     downloadQueue.filter {
-                        it.state != Error && it.state != Pending && !SourcePause.isPaused(it.sourceId)
+                        it.state != Error && it.state != Pending
                     }
-
+                val toStart =
+                    selectSourcesToStart(
+                        queuedSourceIds = availableDownloads.map { it.sourceId },
+                        activeSourceIds = activeSourceIds,
+                        coolingSourceIds = coolingSourceIds,
+                        pausedSourceIds = pausedSourceIds,
+                        maxParallel = serverConfig.maxSourcesInParallel.value,
+                    )
+                val occupiedSlots = activeSourceIds.count { it !in coolingSourceIds && it !in pausedSourceIds }
                 logger.info {
-                    "Running: ${runningDownloaders.size}, " +
-                        "Queued: ${availableDownloads.size}, " +
+                    "Running: $occupiedSlots, " +
+                        "Queued: ${availableDownloads.count { it.sourceId !in coolingSourceIds && it.sourceId !in pausedSourceIds }}, " +
                         "Pending: ${downloadQueue.count { it.state == Pending }}, " +
                         "Failed: ${downloadQueue.count { it.state == Error }}"
                 }
 
-                if (runningDownloaders.size < serverConfig.maxSourcesInParallel.value) {
-                    availableDownloads
-                        .asSequence()
-                        .map { it.sourceId }
-                        .distinct()
-                        .minus(
-                            runningDownloaders.map { it.sourceId }.toSet(),
-                        ).take((serverConfig.maxSourcesInParallel.value - runningDownloaders.size).coerceAtLeast(0))
-                        .map { getDownloader(it) }
-                        .forEach {
-                            it.start()
-                        }
+                if (toStart.isNotEmpty()) {
+                    toStart.map { getDownloader(it) }.forEach { it.start() }
                     notifyAllClients()
                 }
             }

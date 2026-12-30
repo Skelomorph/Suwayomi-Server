@@ -177,8 +177,9 @@ class Downloader(
                 logger.info {
                     "source($sourceId) parked for ${cooldown}ms: ${SourceRateLimit.errorMessageFor(sourceId) ?: "backoff"}"
                 }
-                delay(cooldown)
-                continue
+                // Release this parallel slot while parked; DownloadManager schedules it again
+                // when the cooldown expires instead of sleeping in a scarce downloader slot.
+                break
             }
             val candidates =
                 downloadQueue.filter {

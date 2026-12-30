@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import suwayomi.tachidesk.manga.impl.download.Downloader
 import suwayomi.tachidesk.manga.impl.download.firstCandidateInSeries
 import suwayomi.tachidesk.manga.impl.download.model.DownloadQueueItem
+import suwayomi.tachidesk.manga.impl.download.selectSourcesToStart
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
@@ -112,6 +113,53 @@ class SourceControlTest {
         // Reordering another chapter of the current series ahead still pauses the later one.
         val currentEarlier = DownloadQueueItem(3838, 317, mangaId = 24, sourceId = 7537715367149829912L, pageCount = -1)
         assertEquals(currentEarlier, firstCandidateInSeries(listOf(other, currentEarlier, current), current))
+    }
+
+    @Test
+    fun `parked and paused sources do not consume parallel downloader slots`() {
+        val queued = listOf(100L, 200L, 300L, 400L, 500L, 600L)
+        // Only 2 real sources are running; 100 and 200 are parked but still have active jobs in activeSourceIds.
+        val chosen =
+            selectSourcesToStart(
+                queuedSourceIds = queued,
+                activeSourceIds = setOf(100L, 200L),
+                coolingSourceIds = setOf(100L, 200L),
+                pausedSourceIds = emptySet(),
+                maxParallel = 4,
+            )
+        assertEquals(listOf(300L, 400L, 500L, 600L), chosen)
+        // Without parked sources, two occupied slots leave two slots.
+        assertEquals(
+            listOf(300L, 400L),
+            selectSourcesToStart(
+                queuedSourceIds = queued,
+                activeSourceIds = setOf(100L, 200L),
+                coolingSourceIds = emptySet(),
+                pausedSourceIds = emptySet(),
+                maxParallel = 4,
+            ),
+        )
+        // Paused sources are skipped too; active parked downloaders do not occupy slots.
+        assertEquals(
+            listOf(400L, 500L, 600L),
+            selectSourcesToStart(
+                queuedSourceIds = queued,
+                activeSourceIds = setOf(100L, 200L),
+                coolingSourceIds = emptySet(),
+                pausedSourceIds = setOf(100L, 200L, 300L),
+                maxParallel = 4,
+            ),
+        )
+        assertEquals(
+            listOf(100L),
+            selectSourcesToStart(
+                queuedSourceIds = queued,
+                activeSourceIds = emptySet(),
+                coolingSourceIds = emptySet(),
+                pausedSourceIds = setOf(200L),
+                maxParallel = 1,
+            ),
+        )
     }
 
     @Test
