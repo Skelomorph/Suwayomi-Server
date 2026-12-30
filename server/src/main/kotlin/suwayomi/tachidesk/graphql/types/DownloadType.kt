@@ -52,6 +52,18 @@ data class DownloadStatus(
     )
 }
 
+data class DownloadQueueSummary(
+    val state: DownloaderState,
+    val totalCount: Int,
+    val active: List<DownloadType>,
+) {
+    constructor(downloadStatus: DownloadStatus) : this(
+        downloadStatus.state,
+        downloadStatus.queue.size,
+        downloadStatus.queue.filter { it.state == DownloadState.DOWNLOADING },
+    )
+}
+
 data class DownloadUpdates(
     val state: DownloaderState,
     val updates: List<suwayomi.tachidesk.graphql.types.DownloadUpdate>,
