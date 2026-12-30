@@ -58,9 +58,14 @@ data class DownloadQueueSummary(
     val active: List<DownloadType>,
 ) {
     constructor(downloadStatus: DownloadStatus) : this(
-        downloadStatus.state,
+        when (downloadStatus.status) {
+            Status.Stopped -> DownloaderState.STOPPED
+            Status.Started -> DownloaderState.STARTED
+        },
         downloadStatus.queue.size,
-        downloadStatus.queue.filter { it.state == DownloadState.DOWNLOADING },
+        downloadStatus.queue.mapIndexedNotNull { index, item ->
+            if (item.state == OtherDownloadState.Downloading) DownloadType(item, index) else null
+        },
     )
 }
 

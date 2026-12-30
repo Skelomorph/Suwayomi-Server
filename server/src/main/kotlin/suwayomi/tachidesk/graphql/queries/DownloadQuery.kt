@@ -17,6 +17,6 @@ class DownloadQuery {
     @RequireAuth
     fun downloadQueueSummary(): CompletableFuture<DownloadQueueSummary> =
         future {
-            DownloadQueueSummary(DownloadStatus(DownloadManager.getStatus()))
+            DownloadQueueSummary(DownloadManager.getStatus())
         }
 }
