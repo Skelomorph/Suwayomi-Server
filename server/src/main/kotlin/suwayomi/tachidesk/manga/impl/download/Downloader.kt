@@ -189,15 +189,15 @@ class Downloader(
 
             // One series per source at a time: finish the current series before switching.
             var download = pacing.currentSeriesId?.let { seriesId -> candidates.firstOrNull { it.mangaId == seriesId } }
-            if (download == null) {
-                val nextSeries = candidates.first().mangaId
-                val wait = pacing.delayBeforeSeries(nextSeries)
-                if (wait > 0) delay(wait)
-                download = candidates.first { it.mangaId == nextSeries }
-            } else {
-                val wait = pacing.delayBeforeNextChapter()
-                if (wait > 0) delay(wait)
-            }
+            val wait =
+                if (download == null) {
+                    val nextSeries = candidates.first().mangaId
+                    val pacingWait = pacing.delayBeforeSeries(nextSeries)
+                    download = candidates.first { it.mangaId == nextSeries }
+                    pacingWait
+                } else {
+                    pacing.delayBeforeNextChapter()
+                }
 
             val logContext = "${logger.name} - downloadChapter($download)"
             val downloadLogger = KotlinLogging.logger(logContext)
@@ -216,9 +216,13 @@ class Downloader(
             }
 
             try {
+                // Keep the selected chapter visible in Active Server during the 5 s/60 s
+                // per-source pacing wait; pause/cancel during the wait is handled below.
                 download.state = Downloading
                 download.errorMessage = null
                 download.errorCode = null
+                notify(false, PROGRESS, download)
+                if (wait > 0) delay(wait)
                 step(PROGRESS, download, true)
 
                 val chapter = getChapterDownloadReadyById(0, download.chapterId)
