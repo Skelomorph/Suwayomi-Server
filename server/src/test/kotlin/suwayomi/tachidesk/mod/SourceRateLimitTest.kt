@@ -32,6 +32,7 @@ class SourceRateLimitTest {
         SourceRateLimit.clearForTest()
         assertTrue(SourceRateLimit.noteThrowable(7, RuntimeException("request error! 521")))
         assertTrue(SourceRateLimit.isCoolingDown(7))
+        SourceRateLimit.clearForTest()
         assertTrue(SourceRateLimit.noteThrowable(7, RuntimeException("request error! 500")))
         SourceRateLimit.clearForTest()
     }

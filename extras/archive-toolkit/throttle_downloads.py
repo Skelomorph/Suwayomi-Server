@@ -32,6 +32,7 @@ DOWNLOADS = os.environ.get("SUWAYOMI_DOWNLOADS", "/opt/suwayomi/data/downloads/m
 ENVFILE = os.environ.get("SUWAYOMI_ENV", "/opt/suwayomi/purge.env")
 STATUS_FILE = os.environ.get("SUWAYOMI_STATUS_FILE", "/opt/suwayomi/data/webUI/throttle-status.json")
 SOURCE_COOLDOWN_FILE = os.environ.get("SUWAYOMI_SOURCE_COOLDOWN", "/opt/suwayomi/data/source-cooldown.json")
+SOURCE_PAUSE_FILE = os.environ.get("SUWAYOMI_SOURCE_PAUSE", "/opt/suwayomi/data/mod-state/source-pause.json")
 ARCHIVE_DIR = os.environ.get("SUWAYOMI_ARCHIVE_DIR", "/opt/suwayomi/archive")
 RESTORED_FILE = os.environ.get("SUWAYOMI_ARCHIVE_RESTORED", "/opt/suwayomi/archive-restored.json")
 CONTAINER = os.environ.get("SUWAYOMI_CONTAINER", "suwayomi")
@@ -199,6 +200,77 @@ def source_cooldown_remaining_ms(path):
         return 0
 
 
+def read_source_parks(path):
+    """Return active per-source parked states keyed by sourceId string."""
+    now_ms = int(time.time() * 1000)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:
+        return {}
+    out = {}
+    for src in d.get("sources") or []:
+        try:
+            sid = str(src.get("sourceId", ""))
+            until = int(src.get("untilMs", 0) or 0)
+            if not sid or until <= now_ms:
+                continue
+            out[sid] = {
+                "sourceId": sid,
+                "status": int(src.get("status", 0) or 0),
+                "kind": src.get("kind") or "",
+                "errorCode": src.get("errorCode") or "",
+                "untilMs": until,
+                "failures": int(src.get("failures", 0) or 0),
+                "message": src.get("message") or ("Source parked (HTTP %s)" % src.get("status", "")),
+            }
+        except Exception:
+            continue
+    if not out:
+        try:
+            until = int(d.get("untilMs", 0) or 0)
+            sid = str(d.get("sourceId", "") or "")
+            if sid and until > now_ms:
+                out[sid] = {
+                    "sourceId": sid,
+                    "status": int(d.get("status", 0) or 0),
+                    "kind": "PARKED",
+                    "errorCode": "SOURCE_PARKED",
+                    "untilMs": until,
+                    "failures": 0,
+                    "message": "Source parked",
+                }
+        except Exception:
+            pass
+    return out
+
+
+def read_source_pauses(path):
+    now_ms = int(time.time() * 1000)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:
+        return []
+    raw = d.get("sources") if isinstance(d, dict) else d
+    out = []
+    for src in raw or []:
+        try:
+            until = int(src.get("pausedUntilMs", 0) or 0)
+            if until <= now_ms:
+                continue
+            out.append({
+                "sourceId": str(src.get("sourceId", "")),
+                "pausedAtMs": int(src.get("pausedAtMs", 0) or 0),
+                "pausedUntilMs": until,
+                "setBy": src.get("setBy"),
+                "reason": src.get("reason"),
+            })
+        except Exception:
+            continue
+    return out
+
+
 def evict_restored_cache(min_free_bytes):
     """Reclaim restored-only cache copies when the downloads volume is tight."""
     if not os.path.isdir(ARCHIVE_DIR):
@@ -259,12 +331,61 @@ def main():
     recent_ms = int(args.recent_days * 86400 * 1000)
 
     # ---- queue ----
-    d = gql("{downloadStatus{state queue{chapter{id uploadDate}}}}", token)["downloadStatus"]
+    d = gql("{downloadStatus{state queue{chapter{id uploadDate} manga{source{id}}}}}", token)["downloadStatus"]
     state = d["state"]
     queue = d["queue"]
+    queue_source_ids = set()
+    for it in queue:
+        try:
+            sid = ((it.get("manga") or {}).get("source") or {}).get("id")
+            if sid is not None:
+                queue_source_ids.add(str(sid))
+        except Exception:
+            pass
     recent_q = [(i, it) for i, it in enumerate(queue) if is_recent(it["chapter"], now_ms, recent_ms)]
     recent_idx = set(i for i, _ in recent_q)
     backfill_q = len(queue) - len(recent_idx)
+    # Pending (manually paused source) chapters are hidden from downloadStatus.
+    pending_total = 0
+    paused_from_api = []
+    try:
+        summary = gql(
+            "{downloadQueueSummary{totalCount pendingCount pausedSources{sourceId sourceName pausedAt pausedUntil pendingCount}}}",
+            token,
+        )["downloadQueueSummary"]
+        pending_total = int(summary.get("pendingCount") or 0)
+        paused_from_api = summary.get("pausedSources") or []
+    except Exception:
+        paused_from_api = []
+    paused_sources = []
+    seen_paused = set()
+    for p in paused_from_api:
+        sid = str(p.get("sourceId", ""))
+        seen_paused.add(sid)
+        paused_sources.append({
+            "sourceId": sid,
+            "sourceName": p.get("sourceName"),
+            "pausedUntil": p.get("pausedUntil"),
+            "pausedUntilMs": int(p.get("pausedUntilMs") or 0) or None,
+            "pendingCount": int(p.get("pendingCount") or 0),
+            "setBy": p.get("setBy"),
+            "reason": p.get("reason"),
+        })
+    for p in read_source_pauses(SOURCE_PAUSE_FILE):
+        if p["sourceId"] in seen_paused:
+            continue
+        paused_sources.append({
+            "sourceId": p["sourceId"],
+            "sourceName": None,
+            "pausedUntil": datetime.fromtimestamp(p["pausedUntilMs"] / 1000.0, tz=ZoneInfo("UTC")).isoformat(),
+            "pausedUntilMs": p["pausedUntilMs"],
+            "pendingCount": 0,
+            "setBy": p.get("setBy"),
+            "reason": p.get("reason"),
+        })
+    all_parks = read_source_parks(args.source_cooldown_file)
+    queue_parks = {sid: all_parks[sid] for sid in queue_source_ids if sid in all_parks}
+    cooldown_ms = max((max(0, p["untilMs"] - now_ms) for p in queue_parks.values()), default=0)
 
     # ---- current throttle day (resets at --reset-hour, default 22:00 local time) ----
     now = time.time()
@@ -292,6 +413,7 @@ def main():
     local_new_chapters = 0
     local_new_day_today = 0
     local_new_day_counts = {}
+    newest_cbz_mtime = 0.0
     try:
         with open("/opt/suwayomi/archive-restored.json", "r", encoding="utf-8") as f:
             restored_state = json.load(f)
@@ -308,6 +430,8 @@ def main():
                 except OSError:
                     continue
                 rel = os.path.relpath(fp, DOWNLOADS).replace("\\", "/")
+                if st.st_mtime > newest_cbz_mtime:
+                    newest_cbz_mtime = st.st_mtime
                 ri = restored_state.get(rel)
                 if ri and st.st_mtime <= float(ri.get("restored_at", 0)) + 5:
                     # Restored-from-archive local copy: cache, not a new local chapter.
@@ -367,21 +491,22 @@ def main():
                 total, used, free = _disk()
             except Exception:
                 pass
-    cooldown_ms = source_cooldown_remaining_ms(args.source_cooldown_file)
+    park_refs = list(read_source_parks(args.source_cooldown_file).values())
 
     limit_label = str(args.daily_limit) if args.daily_limit > 0 else "unlimited"
     local_label = str(args.max_local_chapters) if args.max_local_chapters > 0 else "unlimited"
-    summary = ("queue=%d (recent=%d backfill=%d) local_chapters=%d/%s today_cbz=%d "
-               "(recent=%d backfill=%d/%s) disk_used=%.2fGiB free=%dMiB state=%s") % (
-        len(queue), len(recent_idx), backfill_q, local_chapters, local_label, len(files),
-        recent_today, backfill_today, limit_label, used / 1024 ** 3, free // (1024 ** 2), state)
+    summary = ("queue=%d (pending=%d recent=%d backfill=%d) local_chapters=%d/%s today_cbz=%d "
+               "(recent=%d backfill=%d/%s) disk_used=%.2fGiB free=%dMiB state=%s parks=%d paused=%d") % (
+        len(queue), pending_total, len(recent_idx), backfill_q, local_chapters, local_label, len(files),
+        recent_today, backfill_today, limit_label, used / 1024 ** 3, free // (1024 ** 2), state,
+        len(queue_parks), len(paused_sources))
 
     if not os.path.exists(args.enabled_file):
         act = "stop" if state != "STOPPED" else "idle"
         reason = "disabled(no throttle.enabled)"
     elif not queue:
         act = "stop" if state != "STOPPED" else "idle"
-        reason = "queue-empty"
+        reason = "queue-empty(pending=%d)" % pending_total if pending_total else "queue-empty"
     elif used >= max_used or free <= min_free:
         act = "stop" if state != "STOPPED" else "idle"
         reason = "disk-guard(used=%.2fGiB,free=%dMiB)" % (used / 1024 ** 3, free // (1024 ** 2))
@@ -482,6 +607,13 @@ def main():
         "queue_total": len(queue),
         "queue_recent": len(recent_idx),
         "queue_backfill": backfill_q,
+        "pending_total": pending_total,
+        "paused_sources": paused_sources,
+        "source_parks": [
+            {**p, "retryInS": max(0, (p["untilMs"] - now_ms + 999) // 1000)} for p in park_refs
+        ],
+        "queue_stalled": bool(len(queue) > 0 and newest_cbz_mtime > 0 and (time.time() - newest_cbz_mtime) > 3600),
+        "last_download_age_s": int(max(0, time.time() - newest_cbz_mtime)) if newest_cbz_mtime > 0 else None,
         "state": state,
         "action": act,
         "reason": reason,

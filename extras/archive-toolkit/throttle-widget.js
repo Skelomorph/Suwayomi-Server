@@ -182,7 +182,8 @@
           '<tbody data-el="historyBody"></tbody>' +
         '</table></div>' +
       '</details>' +
-      '<div class="stw-foot"><span data-el="queue">—</span><span data-el="reset">—</span><span data-el="updated">—</span></div>';
+      '<div class="stw-sub" data-el="sources" style="display:none"></div>' +
+      '<div class="stw-foot"><span data-el="queue">-</span><span data-el="reset">-</span><span data-el="updated">-</span></div>';
     refs = {};
     Array.prototype.forEach.call(el.querySelectorAll("[data-el]"), function (n) {
       refs[n.getAttribute("data-el")] = n;
@@ -702,12 +703,22 @@
     return true;
   }
 
+  function fmtIn(sec) {
+    sec = Math.max(0, Number(sec) || 0);
+    if (sec < 60) return sec + "s";
+    if (sec < 3600) return Math.floor(sec / 60) + "m";
+    var h = Math.floor(sec / 3600);
+    return h + "h " + String(Math.floor((sec % 3600) / 60)).padStart(2, "0") + "m";
+  }
+
   function chipInfo(s) {
     if (!s.enabled) return ["Throttle off", "off"];
+    if (s.queue_stalled) return ["Stalled - no recent downloads", "warn"];
     var reason = String(s.reason || "");
     if (reason.indexOf("daily-limit") === 0) return ["Paused — daily limit", "warn"];
     if (reason.indexOf("local-chapters-limit") === 0) return ["Paused — local chapter cap", "warn"];
     if (reason.indexOf("disk-guard") === 0) return ["Paused — storage full", "warn"];
+    if (reason.indexOf("source-cooldown") === 0) return ["Waiting — source parked", "warn"];
     if (s.state === "STARTED") return [Number(s.queue_total) > 0 ? "Downloading" : "Running", "ok"];
     if (Number(s.queue_total) > 0) return ["Queued", "idle"];
     return ["Idle — queue empty", "idle"];
@@ -743,8 +754,10 @@
     var localCh = Number(s.local_chapters) || 0;
     var maxLocal = Number(s.max_local_chapters) || 0;
     refs.localChapters.textContent = fmtInt(localCh);
+    var pending = Number(s.pending_total) || 0;
     refs.localSub.textContent = (maxLocal > 0 ? "of " + fmtInt(maxLocal) + " local cap · " : "") +
-      fmtInt(Number(s.queue_total) || 0) + " in queue · " +
+      fmtInt(Number(s.queue_total) || 0) + " in queue" +
+      (pending > 0 ? " · " + fmtInt(pending) + " pending" : "") + " · " +
       fmtInt(Number(s.archive_packs) || 0) + " archive pack" + ((Number(s.archive_packs) || 0) === 1 ? "" : "s");
 
     // Free space
@@ -774,9 +787,28 @@
 
     // Queue + reset + updated footer
     var q = Number(s.queue_total) || 0;
+    var pendingQ = Number(s.pending_total) || 0;
     var state = String(s.state || "").toLowerCase();
     var stateLabel = state === "started" ? "running" : state === "stopped" ? "stopped" : (state || "unknown");
-    refs.queue.textContent = "Queue: " + fmtInt(q) + " chapter" + (q === 1 ? "" : "s") + " · Downloader: " + stateLabel;
+    refs.queue.textContent = "Queue: " + fmtInt(q) + " chapter" + (q === 1 ? "" : "s") +
+      (pendingQ > 0 ? " · " + fmtInt(pendingQ) + " pending" : "") +
+      " · Downloader: " + stateLabel;
+    // Per-source paused / parked states
+    if (refs.sources) {
+      var lines = [];
+      (Array.isArray(s.paused_sources) ? s.paused_sources : []).forEach(function (p) {
+        var until = String(p.pausedUntil || "").replace("T", " ").slice(0, 16);
+        lines.push("Paused: " + (p.sourceName || p.sourceId) + " until " + until +
+          " UTC · " + fmtInt(Number(p.pendingCount) || 0) + " pending" + (p.reason ? " · " + p.reason : ""));
+      });
+      (Array.isArray(s.source_parks) ? s.source_parks : []).forEach(function (p) {
+        lines.push("Parked: " + (p.kind || "source " + p.sourceId) + " – " +
+          (p.message || ("HTTP " + (p.status || "?"))) +
+          " · retry in " + fmtIn(Number(p.retryInS) || 0));
+      });
+      refs.sources.style.display = lines.length ? "" : "none";
+      refs.sources.textContent = lines.join("\n");
+    }
     updateCountdown();
     updateFooter();
   }
