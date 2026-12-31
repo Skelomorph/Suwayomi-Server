@@ -8,6 +8,7 @@
 
 package suwayomi.tachidesk.global
 
+import eu.kanade.tachiyomi.App
 import io.javalin.Javalin
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -43,6 +44,7 @@ class ModControllerTest {
             modules(
                 module {
                     single { ApplicationDirs(dataRoot = dataRoot.absolutePath) }
+                    single<android.app.Application> { App() }
                 },
             )
         }

@@ -31,6 +31,6 @@ jobs:
           cp .github/runner-files/ci-gradle.properties ~/.gradle/gradle.properties
           ./gradlew :server:test \
             --tests "suwayomi.tachidesk.mod.*" \
-            --tests "suwayomi.tachidesk.global.controller.ModControllerTest" \
+            --tests "suwayomi.tachidesk.global.ModControllerTest" \
             --tests "suwayomi.tachidesk.graphql.*" \
             --stacktrace
