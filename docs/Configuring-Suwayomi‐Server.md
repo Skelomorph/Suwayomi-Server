@@ -1,4 +1,4 @@
-Suwayomi-Server configuration file is named `server.conf` and is located inside [the data directory](https://github.com/Suwayomi/Suwayomi-Server/wiki/The-Data-Directory).
+﻿Suwayomi-Server configuration file is named `server.conf` and is located inside [the data directory](https://github.com/Suwayomi/Suwayomi-Server/wiki/The-Data-Directory).
 
 The configuration file is written in HOCON. Google is your friend if you want to know more. 
 
@@ -124,13 +124,13 @@ server.downloadConversions = {}
 server.excludeUnreadChapters = true
 server.excludeNotStarted = true
 server.excludeCompleted = true
-server.globalUpdateInterval = 12
+server.globalUpdateInterval = 4
 server.updateMangas = false
 ```
 - `server.excludeUnreadChapters = true` controls if Suwayomi should include titles with unread chapters in the library update. **Deprecated:** now per-user.
 - `server.excludeNotStarted = true` controls if Suwayomi should include titles which weren't started yet in the library update. **Deprecated:** now per-user.
 - `server.excludeCompleted = true` controls if Suwayomi should include titles which are marked completed in the library update. **Deprecated:** now per-user.
-- `server.globalUpdateInterval = 12` sets the time in hours for the automatic library internal, `0` to disable it. Range: 6 <= n < ∞
+- `server.globalUpdateInterval = 4` sets the time in hours for the automatic library internal, `0` to disable it. Range: 1 <= n < ∞
 - `server.updateMangas = false` controls if Suwayomi should also update title metadata along with fetching new chapters in the library update. **Deprecated:** now per-user.
 
 ### Authentication
