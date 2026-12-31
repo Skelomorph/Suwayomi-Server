@@ -11,6 +11,7 @@ import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -72,6 +73,7 @@ class ChapterTest : ApplicationTest() {
                 }
             }
             val pageSource = mockk<Source>()
+            every { pageSource.id } returns source.id
             coEvery { pageSource.getPageList(any()) } returns listOf(Page(0, "page", "image"))
             GetSource.registerSource(source.id to pageSource)
 
