@@ -30,7 +30,7 @@ class DownloadMutationTest : GraphQLTest() {
                             this[ChapterTable.chapter_number] = 1f
                             this[ChapterTable.sourceOrder] = 1
                             this[ChapterTable.manga] = mangaId
-                            this[ChapterTable.memo] = JsonObject.EMPTY
+                            this[ChapterTable.memo] = JsonObject(emptyMap())
                         }.map { it[ChapterTable.id].value }
                 }
             try {
