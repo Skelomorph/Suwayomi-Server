@@ -119,23 +119,11 @@ class DownloadMutation {
         val (clientMutationId, chapters) = input
 
         return future {
-            val chapterIdsToEnqueue = DownloadManager.enqueue(userId, chapters)
+            DownloadManager.enqueue(userId, chapters)
 
             EnqueueChapterDownloadsPayload(
                 clientMutationId = clientMutationId,
-                downloadStatus =
-                    if (chapterIdsToEnqueue.isNotEmpty()) {
-                        withTimeout(30.seconds) {
-                            DownloadStatus(
-                                DownloadManager.updates
-                                    .first {
-                                        DownloadManager.getStatus().queue.any { it.chapterId in chapterIdsToEnqueue }
-                                    }.let { DownloadManager.getStatus() },
-                            )
-                        }
-                    } else {
-                        DownloadStatus(DownloadManager.getStatus())
-                    },
+                downloadStatus = DownloadStatus(DownloadManager.getStatus()),
             )
         }
     }
@@ -160,24 +148,11 @@ class DownloadMutation {
         val (clientMutationId, chapter) = input
 
         return future {
-            val chapterIdsToEnqueue = DownloadManager.enqueue(userId, listOf(chapter))
+            DownloadManager.enqueue(userId, listOf(chapter))
 
             EnqueueChapterDownloadPayload(
                 clientMutationId = clientMutationId,
-                downloadStatus =
-                    if (chapterIdsToEnqueue.isNotEmpty()) {
-                        withTimeout(30.seconds) {
-                            DownloadStatus(
-                                DownloadManager.updates
-                                    .first { update ->
-                                        update.initial?.any { it.chapterId == chapter } == true ||
-                                            update.updates.any { it.downloadQueueItem.chapterId == chapter }
-                                    }.let { DownloadManager.getStatus() },
-                            )
-                        }
-                    } else {
-                        DownloadStatus(DownloadManager.getStatus())
-                    },
+                downloadStatus = DownloadStatus(DownloadManager.getStatus()),
             )
         }
     }
