@@ -160,6 +160,52 @@ class ArchiveBridgeTest {
         assertFalse(status["available"] as Boolean)
     }
 
+    @Test
+    fun `device confirm forwards ids to the archive service`() {
+        writeIndex(10, 20)
+        writeStatus(available = true)
+        val seen = AtomicReference<String>("")
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/confirm") { exchange ->
+            seen.set(exchange.requestBody.readBytes().decodeToString())
+            val body = """{"confirmed":[10],"deleted":[10]}""".toByteArray()
+            exchange.sendResponseHeaders(200, body.size.toLong())
+            exchange.responseBody.use { it.write(body) }
+        }
+        server.start()
+        try {
+            ArchiveBridge.baseUrlOverride = "http://127.0.0.1:${server.address.port}"
+            assertTrue(ArchiveBridge.confirmDeviceDownloads(listOf(10, 10, -1)))
+            assertTrue(seen.get().contains("10"))
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `device confirm fails without contacting http when archive is unavailable`() {
+        writeIndex(10)
+        val calls = AtomicInteger(0)
+        val server = startServer(calls, 200)
+        try {
+            ArchiveBridge.baseUrlOverride = "http://127.0.0.1:${server.address.port}"
+            assertFalse(ArchiveBridge.confirmDeviceDownloads(listOf(10)))
+            assertEquals(0, calls.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `archived chapter ids are exposed only when enabled and indexed`() {
+        ArchiveBridge.enabledOverride = false
+        assertEquals(emptyList(), ArchiveBridge.archivedChapterIds())
+        ArchiveBridge.enabledOverride = true
+        assertEquals(null, ArchiveBridge.archivedChapterIds())
+        writeIndex(30, 10, 20)
+        assertEquals(listOf(10, 20, 30), ArchiveBridge.archivedChapterIds())
+    }
+
     private fun startServer(calls: AtomicInteger, code: Int): HttpServer {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/restore") { exchange ->

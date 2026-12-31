@@ -56,6 +56,11 @@ object ArchiveBridge {
     )
 
     @Serializable
+    private data class ConfirmRequest(
+        val chapter_ids: List<Int> = emptyList(),
+    )
+
+    @Serializable
     internal data class ArchiveIndexFile(
         val version: Int = 1,
         val chapterIds: List<Int> = emptyList(),
@@ -73,7 +78,13 @@ object ArchiveBridge {
     private var cachedIndexMtime = -1L
     private var cachedIndex: Set<Int>? = null
 
-    private fun isEnabled(): Boolean = enabledOverride ?: envEnabled
+    fun isEnabled(): Boolean = enabledOverride ?: envEnabled
+
+    /** Archived chapter ids exposed to clients for the server-to-device fast path. */
+    fun archivedChapterIds(): List<Int>? {
+        if (!isEnabled()) return emptyList()
+        return loadIndex()?.sorted()
+    }
 
     private fun baseUrl(): String =
         baseUrlOverride
@@ -264,6 +275,42 @@ object ArchiveBridge {
             )
             logger.warn { "Archive restore failed for chapter $chapterId: ${ex.message}; not fetching from source" }
             ArchiveRestoreOutcome.UNAVAILABLE
+        }
+    }
+
+    /**
+     * Device confirmation: the device finished downloading these archived chapters, so the
+     * host archive service may purge the restored server copies immediately. Only copies that
+     * are still archive-restored are touched; missing/disabled archive is a no-op success.
+     */
+    fun confirmDeviceDownloads(chapterIds: List<Int>): Boolean {
+        val ids = chapterIds.filter { it > 0 }.distinct().take(100)
+        if (!isEnabled() || ids.isEmpty()) return true
+        val status = archiveStatus()
+        if (status["available"] != true) return false
+        return try {
+            val body = json.encodeToString(ConfirmRequest(ids))
+            val builder =
+                HttpRequest
+                    .newBuilder()
+                    .uri(URI.create("${baseUrl()}/confirm"))
+                    .timeout(Duration.ofSeconds(20))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body))
+            if (token.isNotBlank()) builder.header("X-Archive-Token", token)
+            val resp = client.send(builder.build(), HttpResponse.BodyHandlers.ofString())
+            if (resp.statusCode() in 200..299) {
+                logger.debug { "Archive confirmed ${ids.size} device-downloaded chapter(s)" }
+                true
+            } else {
+                logger.warn {
+                    "Archive confirm returned HTTP ${resp.statusCode()} for ${ids.size} chapter(s): ${resp.body().take(200)}"
+                }
+                false
+            }
+        } catch (ex: Exception) {
+            logger.warn { "Archive confirm failed for ${ids.size} chapter(s): ${ex.message}" }
+            false
         }
     }
 }

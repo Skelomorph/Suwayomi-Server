@@ -12,7 +12,14 @@ import eu.kanade.tachiyomi.source.local.LocalSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
 import io.github.oshai.kotlinlogging.KotlinLogging
+import io.github.reactivecircus.cache4k.Cache
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import libcore.net.MimeUtils
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
@@ -20,7 +27,11 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
+import suwayomi.tachidesk.archive.ArchiveBridge
+import suwayomi.tachidesk.archive.ArchiveRestoreOutcome
+import suwayomi.tachidesk.archive.ArchiveUnavailableException
 import suwayomi.tachidesk.graphql.types.DownloadConversion
+import suwayomi.tachidesk.manga.impl.chapter.updateChapterPersistence
 import suwayomi.tachidesk.manga.impl.util.getChapterCachePath
 import suwayomi.tachidesk.manga.impl.util.source.GetSource.getSourceOrNull
 import suwayomi.tachidesk.manga.impl.util.storage.ImageResponse.getImageResponse
@@ -43,9 +54,65 @@ import javax.imageio.IIOImage
 import javax.imageio.ImageIO
 import javax.imageio.ImageWriteParam
 import javax.imageio.ImageWriter
+import kotlin.time.Duration.Companion.minutes
 
 object Page {
     private val logger = KotlinLogging.logger {}
+
+    // Lazy archive restore lets server-to-device page pulls restore archived chapters
+    // without going through the source download queue. One restore per chapter, capped globally.
+    private val lazyRestoreLocks: Cache<Int, Mutex> =
+        Cache
+            .Builder<Int, Mutex>()
+            .expireAfterAccess(10.minutes)
+            .build()
+    private val lazyRestorePermits = Semaphore(2)
+
+    private suspend fun restoreArchivedChapterForPage(
+        mangaId: Int,
+        chapterId: Int,
+        index: Int,
+    ): Pair<InputStream, String>? {
+        if (!ArchiveBridge.isEnabled()) return null
+        val mutex = lazyRestoreLocks.get(chapterId) { Mutex() }
+        return mutex.withLock {
+            val refreshed =
+                transaction {
+                    ChapterTable.selectAll().where { ChapterTable.id eq chapterId }.first()
+                }
+            if (refreshed[ChapterTable.isDownloaded]) {
+                val local = runCatching { ChapterDownloadHelper.getImage(mangaId, chapterId, index) }.getOrNull()
+                if (local != null) return@withLock local
+            }
+            if (ArchiveBridge.isChapterArchived(chapterId) == false) return@withLock null
+            val outcome =
+                lazyRestorePermits.withPermit {
+                    withContext(Dispatchers.IO) {
+                        ArchiveBridge.restoreFromArchive(
+                            chapterId = chapterId,
+                            mangaId = mangaId,
+                            chapterName = refreshed[ChapterTable.name],
+                            scanlator = refreshed[ChapterTable.scanlator],
+                        )
+                    }
+                }
+            when (outcome) {
+                ArchiveRestoreOutcome.RESTORED -> {
+                    val pageCount = runCatching { ChapterDownloadHelper.getImageCount(mangaId, chapterId) }.getOrDefault(0)
+                    updateChapterPersistence(
+                        chapterId = chapterId,
+                        isMarkedAsDownloaded = refreshed[ChapterTable.isDownloaded],
+                        dbPageCount = refreshed[ChapterTable.pageCount],
+                        downloadPageCount = pageCount,
+                        logger = logger,
+                    )
+                    ChapterDownloadHelper.getImage(mangaId, chapterId, index)
+                }
+                ArchiveRestoreOutcome.UNAVAILABLE -> throw ArchiveUnavailableException()
+                ArchiveRestoreOutcome.NOT_ARCHIVED -> null
+            }
+        }
+    }
 
     /**
      * A page might have a imageUrl ready from the get go, or we might need to
@@ -101,6 +168,20 @@ object Page {
             }
         } catch (_: Exception) {
             // ignore and fetch again
+        }
+
+        try {
+            val restored = restoreArchivedChapterForPage(mangaId, chapterId, index)
+            if (restored != null) {
+                if (ModDistribution.wasArchiveRestored(chapterId)) {
+                    onRoute?.invoke("archive_restored")
+                }
+                return restored
+            }
+        } catch (e: ArchiveUnavailableException) {
+            throw e
+        } catch (_: Exception) {
+            // ignore and fall through to the regular page path
         }
 
         val pageEntry =

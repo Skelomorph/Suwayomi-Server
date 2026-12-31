@@ -29,6 +29,8 @@ object GlobalAPI {
             post("report", ModController::report)
             get("distribution", ModController::distribution)
             get("archive/status", ModController::archiveStatus)
+            get("archive/chapters", ModController::archiveChapters)
+            post("archive/confirm", ModController::confirmArchiveChapters)
             path("sources") {
                 get("", ModController::sources)
                 post("{sourceId}/pause", ModController::pauseSource)

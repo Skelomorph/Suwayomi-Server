@@ -99,6 +99,10 @@ object ModController {
         val retryScheduled: Boolean = false,
     )
 
+    data class ModArchiveConfirmRequest(
+        val chapterIds: List<Int> = emptyList(),
+    )
+
     data class ModKeepRule(
         val mangaId: Int = 0,
         val rule: String = "off",
@@ -594,6 +598,41 @@ object ModController {
     fun archiveStatus(ctx: Context) {
         userId(ctx)
         ctx.json(ArchiveBridge.archiveStatus())
+    }
+
+    /** Device confirmation that archive-restored chapters are downloaded to the device. */
+    fun confirmArchiveChapters(ctx: Context) {
+        userId(ctx)
+        val req =
+            try {
+                ctx.jsonMapper().fromJsonString<ModArchiveConfirmRequest>(ctx.body())
+            } catch (e: Exception) {
+                ctx.status(HttpStatus.BAD_REQUEST).json(mapOf("ok" to false, "error" to "invalid json"))
+                return
+            }
+        val ids = req.chapterIds.filter { it > 0 }.distinct().take(100)
+        if (!ArchiveBridge.confirmDeviceDownloads(ids)) {
+            ctx.header("Retry-After", "30")
+            ctx.status(HttpStatus.SERVICE_UNAVAILABLE).json(mapOf("ok" to false, "error" to "archive unavailable"))
+            return
+        }
+        ctx.json(mapOf("ok" to true, "confirmed" to ids))
+    }
+
+    /** Archived chapter ids so clients can pull archived chapters straight from the server. */
+    fun archiveChapters(ctx: Context) {
+        userId(ctx)
+        val status = ArchiveBridge.archiveStatus()
+        val enabled = status["enabled"] == true
+        val ids = ArchiveBridge.archivedChapterIds()
+        ctx.json(
+            linkedMapOf(
+                "enabled" to enabled,
+                "available" to (status["available"] == true),
+                "indexAvailable" to (ids != null),
+                "chapterIds" to (ids ?: emptyList<Int>()),
+            ),
+        )
     }
 
     fun distribution(ctx: Context) {
