@@ -37,6 +37,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.eclipse.jetty.ee10.servlet.SessionHandler
 import org.eclipse.jetty.http.HttpCookie
 import org.eclipse.jetty.server.ServerConnector
+import suwayomi.tachidesk.archive.ARCHIVE_UNAVAILABLE_MESSAGE
+import suwayomi.tachidesk.archive.ArchiveUnavailableException
 import suwayomi.tachidesk.global.GlobalAPI
 import suwayomi.tachidesk.graphql.GraphQL
 import suwayomi.tachidesk.graphql.types.AuthMode
@@ -368,6 +370,13 @@ object JavalinSetup {
             // A source error isn't a server fault, and its stack trace only shows obfuscated extension code
             logger.warn { "Source answered HTTP ${e.code} while handling ${ctx.path()}" }
             ctx.sourceFailed(e.message)
+        }
+
+        exception(ArchiveUnavailableException::class.java) { e, ctx ->
+            logger.warn { "Archive unavailable while handling ${ctx.path()}: ${e.message}" }
+            ctx.status(503)
+            ctx.header("Retry-After", "30")
+            ctx.result(e.message ?: ARCHIVE_UNAVAILABLE_MESSAGE)
         }
 
         exception(IllegalArgumentException::class.java) { e, ctx ->

@@ -47,6 +47,7 @@ class ModControllerTest : ApplicationTest() {
                     }
                     config.routes.post("/api/v1/mod/report", ModController::report)
                     config.routes.get("/api/v1/mod/distribution", ModController::distribution)
+                    config.routes.get("/api/v1/mod/archive/status", ModController::archiveStatus)
                     config.routes.get("/api/v1/mod/devices", ModController::devices)
                     config.routes.post("/api/v1/mod/devices/{deviceId}/sync", ModController::syncDevice)
                     config.routes.post("/api/v1/mod/devices/{deviceId}/storage", ModController::storage)
@@ -75,6 +76,21 @@ class ModControllerTest : ApplicationTest() {
     private fun get(path: String): Pair<Int, String> {
         val request = Request.Builder().url("http://127.0.0.1:${app.port()}$path").get().build()
         return client.newCall(request).execute().use { it.code to it.body.string() }
+    }
+
+    @Test
+    fun `archive status endpoint and distribution expose archive state`() {
+        val (code, body) = get("/api/v1/mod/archive/status")
+        assertEquals(200, code)
+        assertTrue(body.contains("\"available\""))
+        assertTrue(body.contains("\"fallbackBlocked\""))
+        assertTrue(body.contains("\"indexAvailable\""))
+
+        val (distCode, distBody) = get("/api/v1/mod/distribution")
+        assertEquals(200, distCode)
+        assertTrue(distBody.contains("\"archiveStatus\""))
+        assertTrue(distBody.contains("\"fallbackBlocked\":false"))
+        assertTrue(distBody.contains("\"indexedChapters\":null"))
     }
 
     @Test

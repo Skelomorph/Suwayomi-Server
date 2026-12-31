@@ -25,6 +25,8 @@ import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import org.jetbrains.exposed.v1.jdbc.update
 import suwayomi.tachidesk.archive.ArchiveBridge
+import suwayomi.tachidesk.archive.ArchiveRestoreOutcome
+import suwayomi.tachidesk.archive.ArchiveUnavailableException
 import suwayomi.tachidesk.manga.impl.ChapterDownloadHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -197,9 +199,10 @@ private class ChapterForDownload(
         var doesDownloadExist = downloadPageCount != 0
 
         // Archive-first hook: restore from the optional local archive before touching the online
-        // source. Only used when the local CBZ is missing.
+        // source. Only used when the local CBZ is missing. If the chapter is archived but the
+        // archive is unavailable, wait instead of re-fetching it from the online source.
         if (!doesDownloadExist) {
-            val restoredFromArchive =
+            val outcome =
                 withContext(Dispatchers.IO) {
                     ArchiveBridge.restoreFromArchive(
                         chapterId = chapterId,
@@ -208,9 +211,13 @@ private class ChapterForDownload(
                         scanlator = chapterEntry[ChapterTable.scanlator],
                     )
                 }
-            if (restoredFromArchive) {
-                downloadPageCount = runCatching { ChapterDownloadHelper.getImageCount(mangaId, chapterId) }.getOrDefault(0)
-                doesDownloadExist = downloadPageCount != 0
+            when (outcome) {
+                ArchiveRestoreOutcome.RESTORED -> {
+                    downloadPageCount = runCatching { ChapterDownloadHelper.getImageCount(mangaId, chapterId) }.getOrDefault(0)
+                    doesDownloadExist = downloadPageCount != 0
+                }
+                ArchiveRestoreOutcome.UNAVAILABLE -> throw ArchiveUnavailableException()
+                ArchiveRestoreOutcome.NOT_ARCHIVED -> {}
             }
         }
 

@@ -12,6 +12,7 @@ import io.github.oshai.kotlinlogging.KotlinLogging
 import io.javalin.http.Context
 import io.javalin.http.HttpStatus
 import io.javalin.json.fromJsonString
+import suwayomi.tachidesk.archive.ArchiveBridge
 import suwayomi.tachidesk.manga.impl.download.DownloadManager
 import suwayomi.tachidesk.mod.ModDistribution
 import suwayomi.tachidesk.mod.SourcePause
@@ -37,6 +38,7 @@ import java.time.Instant
  *  - POST /api/v1/mod/devices/{deviceId}/storage: report device storage usage.
  *  - GET  /api/v1/mod/devices: list known devices, merged downloaded chapters and merged keep rules for this user.
  *  - GET  /api/v1/mod/distribution: outbound page/archive activity for this user; ?view=html renders a page.
+ *  - GET  /api/v1/mod/archive/status: archive availability/index status; when unavailable archived chapters wait instead of using sources.
  */
 object ModController {
     const val MOD_VERSION = "1.0.0-mod.3.2"
@@ -54,6 +56,7 @@ object ModController {
             "distribution",
             "routeClassification",
             "archiveMetrics",
+            "archiveStatus",
             "deviceRename",
             "sourcePacing",
             "sourcePause",
@@ -588,6 +591,11 @@ object ModController {
         }
     }
 
+    fun archiveStatus(ctx: Context) {
+        userId(ctx)
+        ctx.json(ArchiveBridge.archiveStatus())
+    }
+
     fun distribution(ctx: Context) {
         val uid = userId(ctx)
         val userState = loadUserState(uid)
@@ -597,6 +605,7 @@ object ModController {
                 "distribution" to ModDistribution.snapshot(uid),
                 "devices" to devicesResponse(userState).devices,
                 "archiveCache" to readArchiveMetrics(),
+                "archiveStatus" to ArchiveBridge.archiveStatus(),
                 "sources" to sourceStatesResponse(),
             )
         if (ctx.queryParam("view") == "html") {

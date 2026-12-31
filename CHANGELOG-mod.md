@@ -3,6 +3,13 @@
 Unofficial community mod of [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server).
 Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 
+## Unreleased (branch test build; no formal release during freeze)
+
+Backlog review: #25 archive-outage resilience completed and verified; remaining resilience follow-ups recorded as #26-#29 in `HomeLab/docs/suwayomi-backlog.md`; #14 and #23 remain deferred.
+
+- **Archive outage resilience (#25):** `ArchiveBridge` reads a compact local chapter-index mirror (`mod-state/archive-index.json`) and guard status (`mod-state/archive-status.json`), reports `available/indexedChapters/fallbackBlocked`, and returns `UNAVAILABLE` for indexed chapters when the archive mount/service is down; `ChapterForDownload` throws `ArchiveUnavailableException` instead of falling back to online sources; `Downloader` keeps the chapter queued/waiting with `ARCHIVE_UNAVAILABLE` and retries every 10 s; REST maps it to 503 + `Retry-After`; new `GET /api/v1/mod/archive/status` (auth) and `archiveStatus` in `/api/v1/mod/distribution`; capability `archiveStatus`.
+- **Tests:** new `ArchiveBridgeTest` (status/index/HTTP restore/404/500/no-fallback) and `ModControllerTest` route/distribution coverage; full server suite 653/653 passed.
+
 ## Server Mod 3.2 - `v1.0.0-mod.3.2` - 2026-12-31
 
 Backlog review: #22 duplicate-identity enqueue timeout fixed and verified; #14 (MangaFire phone-hotspot egress) and #23 (runner/CI hardening) remain deferred by user per `HomeLab/docs/suwayomi-backlog.md`.

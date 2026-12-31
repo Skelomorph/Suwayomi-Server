@@ -43,6 +43,9 @@ import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.PROGRESS
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType.STOPPED
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
+import suwayomi.tachidesk.archive.ARCHIVE_UNAVAILABLE_ERROR_CODE
+import suwayomi.tachidesk.archive.ARCHIVE_UNAVAILABLE_MESSAGE
+import suwayomi.tachidesk.archive.ArchiveUnavailableException
 import suwayomi.tachidesk.mod.SourcePause
 import suwayomi.tachidesk.mod.SourceRateLimit
 import suwayomi.tachidesk.mod.SourcePacing
@@ -71,6 +74,7 @@ class Downloader(
     companion object {
         const val CHAPTER_PAUSE_MS = 5_000L
         const val SERIES_PAUSE_MS = 60_000L
+        const val ARCHIVE_RETRY_MS = 10_000L
     }
 
     private val logger = KotlinLogging.logger("${Downloader::class.java.name} source($sourceId)")
@@ -294,6 +298,17 @@ class Downloader(
                     downloadQueue.add(download)
                 }
                 notify(false, POSITION, download)
+            } catch (e: ArchiveUnavailableException) {
+                // Archived chapter with archive down: stay queued/waiting with a clear error
+                // instead of falling back to the online source or marking the chapter failed.
+                downloadLogger.warn { "archive unavailable; waiting (no source fallback): ${e.message}" }
+                download.state = Queued
+                download.progress = 0f
+                download.tries = 0
+                download.errorCode = ARCHIVE_UNAVAILABLE_ERROR_CODE
+                download.errorMessage = ARCHIVE_UNAVAILABLE_MESSAGE
+                notify(false, PROGRESS, download)
+                delay(ARCHIVE_RETRY_MS)
             } catch (e: EmptyChapterException) {
                 downloadLogger.warn(e) { "failed due to empty chapter" }
                 download.errorCode = SourceRateLimit.Kind.MISSING.code
