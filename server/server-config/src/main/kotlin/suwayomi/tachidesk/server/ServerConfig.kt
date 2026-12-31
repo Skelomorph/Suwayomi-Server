@@ -364,8 +364,8 @@ class ServerConfig(
         protoNumber = 27,
         group = SettingGroup.LIBRARY_UPDATES,
         privacySafe = true,
-        defaultValue = 12.hours.inWholeHours.toDouble(),
-        min = 6.0,
+        defaultValue = 4.hours.inWholeHours.toDouble(),
+        min = 1.0,
         description = "Time in hours",
     )
 
