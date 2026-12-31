@@ -8,7 +8,6 @@
 
 package suwayomi.tachidesk.global
 
-import eu.kanade.tachiyomi.App
 import io.javalin.Javalin
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -16,22 +15,20 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
-import org.koin.core.context.startKoin
-import org.koin.core.context.stopKoin
-import org.koin.dsl.module
+import org.koin.core.context.GlobalContext
 import suwayomi.tachidesk.global.controller.ModController
 import suwayomi.tachidesk.mod.ModDistribution
 import suwayomi.tachidesk.server.ApplicationDirs
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.user.UserType
+import suwayomi.tachidesk.test.ApplicationTest
 import java.io.File
-import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-class ModControllerTest {
+class ModControllerTest : ApplicationTest() {
     private lateinit var app: Javalin
     private lateinit var dataRoot: File
     private val client = OkHttpClient()
@@ -39,15 +36,9 @@ class ModControllerTest {
 
     @BeforeEach
     fun setUp() {
-        dataRoot = Files.createTempDirectory("tsumiru-mod-test").toFile()
-        startKoin {
-            modules(
-                module {
-                    single { ApplicationDirs(dataRoot = dataRoot.absolutePath) }
-                    single<android.app.Application> { App() }
-                },
-            )
-        }
+        dataRoot = File(GlobalContext.get().get<ApplicationDirs>().dataRoot)
+        File(dataRoot, "mod-state").deleteRecursively()
+        File(dataRoot, "mod-state.json").delete()
         app =
             Javalin
                 .create { config ->
@@ -67,8 +58,8 @@ class ModControllerTest {
     @AfterEach
     fun tearDown() {
         app.stop()
-        runCatching { stopKoin() }
-        dataRoot.deleteRecursively()
+        File(dataRoot, "mod-state").deleteRecursively()
+        File(dataRoot, "mod-state.json").delete()
     }
 
     private fun post(path: String, body: String): Pair<Int, String> {
