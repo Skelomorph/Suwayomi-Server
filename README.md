@@ -52,10 +52,10 @@ Inherited Suwayomi-Server features include Mihon/Tachiyomi extension support, so
 
 | Tracking | Value |
 | --- | --- |
-| Fork release | `v1.0.0-mod.3.1` |
-| Docker image | `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.3.1` (`:latest`) |
+| Fork release | `v1.0.0-mod.3.2` |
+| Docker image | `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.3.2` (`:latest`) |
 | Upstream baseline | `Suwayomi/Suwayomi-Server` `master` @ `c10e0a66` (preview `v2.4.2539`, 2026-12-22) |
-| Fork docs updated | 2026-12-29 |
+| Fork docs updated | 2026-12-31 |
 | Changelog | [CHANGELOG-mod.md](CHANGELOG-mod.md) |
 
 ### Features added by this mod

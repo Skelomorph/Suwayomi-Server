@@ -1,6 +1,6 @@
 # Upgrading Suwayomi Server Mod
 
-Last updated: 2026-12-29 (fork release `v1.0.0-mod.2`).
+Last updated: 2026-12-31 (fork release `v1.0.0-mod.3.2`).
 
 This fork carries all server-side customizations in source (no post-build class splicing required):
 
