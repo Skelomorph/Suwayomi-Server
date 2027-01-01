@@ -104,6 +104,22 @@ class SourceControlTest {
     }
 
     @Test
+    fun `page pacing caps one source to about 2-3 pages per second and keeps sources independent`() =
+        runBlocking {
+            assertEquals(400L, SourcePagePacing.PAGE_INTERVAL_MS)
+            SourcePagePacing.resetForTest()
+            val pacer = SourcePagePacer(pagePauseMs = 60)
+            val started = System.nanoTime()
+            repeat(3) { pacer.awaitTurn(1L) }
+            val elapsedMs = (System.nanoTime() - started) / 1_000_000
+            assertTrue(elapsedMs >= 100, "three page turns on one source should be paced, took ${elapsedMs}ms")
+            val otherStart = System.nanoTime()
+            pacer.awaitTurn(2L)
+            val otherMs = (System.nanoTime() - otherStart) / 1_000_000
+            assertTrue(otherMs < 40, "another source must not wait: ${otherMs}ms")
+        }
+
+    @Test
     fun `series scheduler does not reject current series behind another series in queue`() {
         val other = DownloadQueueItem(5162, 1, mangaId = 32, sourceId = 7537715367149829912L, pageCount = -1)
         val current = DownloadQueueItem(3839, 318, mangaId = 24, sourceId = 7537715367149829912L, pageCount = -1)

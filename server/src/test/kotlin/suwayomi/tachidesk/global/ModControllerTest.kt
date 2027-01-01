@@ -50,6 +50,8 @@ class ModControllerTest : ApplicationTest() {
                     config.routes.get("/api/v1/mod/archive/status", ModController::archiveStatus)
                     config.routes.get("/api/v1/mod/devices", ModController::devices)
                     config.routes.post("/api/v1/mod/devices/{deviceId}/sync", ModController::syncDevice)
+                    config.routes.post("/api/v1/mod/resync", ModController::forceResync)
+                    config.routes.post("/api/v1/mod/settings", ModController::updateServerSettings)
                     config.routes.post("/api/v1/mod/devices/{deviceId}/storage", ModController::storage)
                     config.routes.post("/api/v1/mod/devices/{deviceId}/rename", ModController::renameDevice)
                     config.routes.delete("/api/v1/mod/devices/{deviceId}", ModController::deleteDevice)
@@ -371,6 +373,102 @@ class ModControllerTest : ApplicationTest() {
         assertTrue(body.contains("\"mangaId\":9"))
         assertTrue(body.contains("\"rule\":\"off\""))
         assertTrue(body.contains("\"revision\":2"))
+    }
+
+    @Test
+    fun `force resync increments generation and exposes client limits`() {
+        val (syncCode, syncBody) =
+            post(
+                "/api/v1/mod/devices/phone-1/sync",
+                """{"name":"Phone"}""",
+            )
+        assertEquals(200, syncCode)
+        assertTrue(syncBody.contains("\"resyncGeneration\":0"))
+        assertTrue(syncBody.contains("\"clientLimits\""))
+        assertTrue(syncBody.contains("\"maxActiveSeries\":4"))
+        assertTrue(syncBody.contains("\"chaptersPerSeries\":2"))
+        assertTrue(syncBody.contains("\"pendingPerSeries\":3"))
+        assertTrue(syncBody.contains("\"queueMaxChapters\":50"))
+
+        val (code, body) = post("/api/v1/mod/resync", "")
+        assertEquals(200, code)
+        assertTrue(body.contains("\"ok\":true"))
+        assertTrue(body.contains("\"resyncGeneration\":1"))
+
+        val (sync2Code, sync2Body) =
+            post(
+                "/api/v1/mod/devices/phone-1/sync",
+                """{"name":"Phone"}""",
+            )
+        assertEquals(200, sync2Code)
+        assertTrue(sync2Body.contains("\"resyncGeneration\":1"))
+        assertTrue(sync2Body.contains("\"resyncRequestedAt\""))
+
+        val (distCode, distBody) = get("/api/v1/mod/distribution")
+        assertEquals(200, distCode)
+        assertTrue(distBody.contains("\"forceResync\""))
+        assertTrue(distBody.contains("\"generation\":1"))
+    }
+
+    @Test
+    fun `admin can update server limits and invalid values are rejected`() {
+        val (code, body) =
+            post(
+                "/api/v1/mod/settings",
+                """{"maxDownloadQueueSize":1500,"maxSourcesInParallel":11,"clientMaxActiveSeries":5,"clientChaptersPerSeries":3,"clientPendingPerSeries":4,"clientQueueMaxChapters":60}""",
+            )
+        assertEquals(200, code)
+        assertTrue(body.contains("\"ok\":true"))
+        assertTrue(body.contains("\"maxDownloadQueueSize\":1500"))
+        assertTrue(body.contains("\"maxSourcesInParallel\":11"))
+        assertTrue(body.contains("\"clientMaxActiveSeries\":5"))
+        assertTrue(body.contains("\"clientQueueMaxChapters\":60"))
+
+        val (syncCode, syncBody) =
+            post(
+                "/api/v1/mod/devices/phone-1/sync",
+                """{"name":"Phone"}""",
+            )
+        assertEquals(200, syncCode)
+        assertTrue(syncBody.contains("\"maxActiveSeries\":5"))
+        assertTrue(syncBody.contains("\"queueMaxChapters\":60"))
+
+        val (badCode, badBody) = post("/api/v1/mod/settings", """{"maxSourcesInParallel":99}""")
+        assertEquals(400, badCode)
+        assertTrue(badBody.contains("\"ok\":false"))
+
+        val (resetCode, _) =
+            post(
+                "/api/v1/mod/settings",
+                """{"maxDownloadQueueSize":0,"maxSourcesInParallel":10,"clientMaxActiveSeries":4,"clientChaptersPerSeries":2,"clientPendingPerSeries":3,"clientQueueMaxChapters":50}""",
+            )
+        assertEquals(200, resetCode)
+    }
+
+    @Test
+    fun `force resync rejects non-admin users`() {
+        val nonAdminApp =
+            Javalin
+                .create { config ->
+                    config.routes.before { ctx ->
+                        ctx.attribute(Attribute.TachideskUser.name, UserType.User(2, emptyList()))
+                    }
+                    config.routes.post("/api/v1/mod/resync", ModController::forceResync)
+                }.start("127.0.0.1", 0)
+        try {
+            val request =
+                Request
+                    .Builder()
+                    .url("http://127.0.0.1:${nonAdminApp.port()}/api/v1/mod/resync")
+                    .post("".toRequestBody(json))
+                    .build()
+            client.newCall(request).execute().use {
+                assertEquals(403, it.code)
+                assertTrue(it.body.string().contains("admin only"))
+            }
+        } finally {
+            nonAdminApp.stop()
+        }
     }
 
     @Test

@@ -330,7 +330,13 @@ class Downloader(
                     notify(false, ERROR, download)
                     pacing.recordChapterFinished()
                 } else {
-                    SourceRateLimit.noteThrowable(sourceId, e)
+                    SourceRateLimit.noteThrowable(
+                        sourceId,
+                        e,
+                        chapterId = download.chapterId,
+                        mangaId = download.mangaId,
+                        stage = "chapter download",
+                    )
                     val message =
                         SourceRateLimit.errorMessageFor(sourceId)
                             ?: SourceRateLimit.describe(

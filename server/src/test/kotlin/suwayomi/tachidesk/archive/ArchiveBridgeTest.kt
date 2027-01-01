@@ -206,6 +206,21 @@ class ArchiveBridgeTest {
         assertEquals(listOf(10, 20, 30), ArchiveBridge.archivedChapterIds())
     }
 
+    @Test
+    fun `mirror index version 2 exposes series ids and chapter to series mapping`() {
+        indexFile.writeText(
+            """{"version":2,"chapterIds":[10,20],"mangaIds":[7],"chapterManga":{"10":7,"20":7}}""",
+        )
+        writeStatus(available = true)
+        val status = ArchiveBridge.archiveStatus()
+        assertEquals(2, status["indexedChapters"])
+        assertEquals(1, status["indexedSeries"])
+        assertEquals(listOf(7), ArchiveBridge.archivedMangaIds())
+        assertEquals(mapOf(10 to 7, 20 to 7), ArchiveBridge.archivedChapterMangaMap())
+        assertEquals(true, ArchiveBridge.isChapterArchived(10))
+        assertEquals(false, ArchiveBridge.isChapterArchived(99))
+    }
+
     private fun startServer(calls: AtomicInteger, code: Int): HttpServer {
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/restore") { exchange ->

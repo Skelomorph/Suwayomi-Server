@@ -64,6 +64,14 @@ object ArchiveBridge {
     internal data class ArchiveIndexFile(
         val version: Int = 1,
         val chapterIds: List<Int> = emptyList(),
+        val mangaIds: List<Int> = emptyList(),
+        val chapterManga: Map<String, Int> = emptyMap(),
+    )
+
+    internal data class ArchiveIndex(
+        val chapterIds: Set<Int>,
+        val mangaIds: Set<Int>,
+        val chapterManga: Map<Int, Int>,
     )
 
     @Serializable
@@ -76,14 +84,32 @@ object ArchiveBridge {
     private val indexLock = Any()
     private var cachedIndexPath: String? = null
     private var cachedIndexMtime = -1L
-    private var cachedIndex: Set<Int>? = null
+    private var cachedIndex: ArchiveIndex? = null
 
     fun isEnabled(): Boolean = enabledOverride ?: envEnabled
 
     /** Archived chapter ids exposed to clients for the server-to-device fast path. */
     fun archivedChapterIds(): List<Int>? {
         if (!isEnabled()) return emptyList()
-        return loadIndex()?.sorted()
+        return loadIndex()?.chapterIds?.sorted()
+    }
+
+    /** Archived series (manga) ids exposed to clients and archive status. */
+    fun archivedMangaIds(): List<Int>? {
+        if (!isEnabled()) return emptyList()
+        return loadIndex()?.mangaIds?.sorted()
+    }
+
+    /** Fast membership set for download/count queries; empty when archive is disabled or unindexed. */
+    fun archivedChapterIdSet(): Set<Int> {
+        if (!isEnabled()) return emptySet()
+        return loadIndex()?.chapterIds ?: emptySet()
+    }
+
+    /** Archived chapter id -> manga id when the mirror index carries series mapping. */
+    fun archivedChapterMangaMap(): Map<Int, Int> {
+        if (!isEnabled()) return emptyMap()
+        return loadIndex()?.chapterManga ?: emptyMap()
     }
 
     private fun baseUrl(): String =
@@ -114,7 +140,7 @@ object ArchiveBridge {
         baseUrlOverride = null
     }
 
-    private fun loadIndex(): Set<Int>? {
+    private fun loadIndex(): ArchiveIndex? {
         val path = indexPath()
         val file = File(path)
         synchronized(indexLock) {
@@ -130,11 +156,20 @@ object ArchiveBridge {
             }
             return try {
                 val parsed = json.decodeFromString(ArchiveIndexFile.serializer(), file.readText())
-                val ids = parsed.chapterIds.toSet()
+                val chapterManga =
+                    parsed.chapterManga.entries
+                        .mapNotNull { (key, value) ->
+                            val chapterId = key.toIntOrNull() ?: return@mapNotNull null
+                            if (chapterId <= 0 || value <= 0) null else chapterId to value
+                        }
+                        .toMap()
+                val ids = parsed.chapterIds.toSet() + chapterManga.keys
+                val series = parsed.mangaIds.toSet() + chapterManga.values
+                val index = ArchiveIndex(ids, series, chapterManga)
                 cachedIndexPath = path
                 cachedIndexMtime = mtime
-                cachedIndex = ids
-                ids
+                cachedIndex = index
+                index
             } catch (ex: Exception) {
                 logger.warn { "Cannot read archive index $path: ${ex.message}" }
                 cachedIndexPath = path
@@ -156,7 +191,7 @@ object ArchiveBridge {
         }
     }
 
-    fun isChapterArchived(chapterId: Int): Boolean? = loadIndex()?.contains(chapterId)
+    fun isChapterArchived(chapterId: Int): Boolean? = loadIndex()?.chapterIds?.contains(chapterId)
 
     /**
      * Snapshot for the mod status endpoint/UI. When the archive is unavailable or its index is
@@ -189,7 +224,8 @@ object ArchiveBridge {
             "checkedAt" to checkedAt,
             "stale" to stale,
             "indexAvailable" to indexAvailable,
-            "indexedChapters" to index?.size,
+            "indexedChapters" to index?.chapterIds?.size,
+            "indexedSeries" to index?.mangaIds?.size,
             "fallbackBlocked" to (enabled && !available),
         )
     }

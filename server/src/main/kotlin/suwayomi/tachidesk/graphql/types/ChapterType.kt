@@ -11,6 +11,7 @@ import com.expediagroup.graphql.generator.annotations.GraphQLDeprecated
 import com.expediagroup.graphql.server.extensions.getValueFromDataLoader
 import graphql.schema.DataFetchingEnvironment
 import org.jetbrains.exposed.v1.core.ResultRow
+import suwayomi.tachidesk.archive.ArchiveBridge
 import suwayomi.tachidesk.graphql.server.primitives.Cursor
 import suwayomi.tachidesk.graphql.server.primitives.Edge
 import suwayomi.tachidesk.graphql.server.primitives.Node
@@ -80,6 +81,7 @@ class ChapterType(
         row.getOrNull(ChapterUserTable.lastPageRead) ?: 0,
         row.getOrNull(ChapterUserTable.lastReadAt) ?: 0,
         (row.getOrNull(ChapterUserTable.isDownloaded) ?: false) ||
+            ArchiveBridge.isChapterArchived(row[ChapterTable.id].value) == true ||
             DownloadManager.isChapterPending(row[ChapterTable.id].value),
     )
 

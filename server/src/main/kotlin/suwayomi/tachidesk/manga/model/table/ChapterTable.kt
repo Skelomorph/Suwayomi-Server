@@ -10,6 +10,7 @@ package suwayomi.tachidesk.manga.model.table
 import org.jetbrains.exposed.v1.core.ReferenceOption
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.dao.id.IntIdTable
+import suwayomi.tachidesk.archive.ArchiveBridge
 import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.table.columns.jsonObject
 import suwayomi.tachidesk.manga.model.table.columns.truncatingVarchar
@@ -51,7 +52,7 @@ fun ChapterTable.toDataClass(chapterEntry: ResultRow) =
         index = chapterEntry[sourceOrder],
         fetchedAt = chapterEntry[fetchedAt],
         realUrl = chapterEntry[realUrl],
-        downloaded = chapterEntry[isDownloaded],
+        downloaded = chapterEntry[isDownloaded] || ArchiveBridge.isChapterArchived(chapterEntry[id].value) == true,
         pageCount = chapterEntry[pageCount],
         memo = chapterEntry[memo],
     )

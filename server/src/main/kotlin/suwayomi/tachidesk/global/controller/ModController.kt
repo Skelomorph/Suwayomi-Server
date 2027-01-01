@@ -21,6 +21,8 @@ import suwayomi.tachidesk.server.ApplicationDirs
 import suwayomi.tachidesk.server.JavalinSetup.Attribute
 import suwayomi.tachidesk.server.JavalinSetup.getAttribute
 import suwayomi.tachidesk.server.generated.BuildConfig
+import suwayomi.tachidesk.server.serverConfig
+import suwayomi.tachidesk.server.user.UserType
 import suwayomi.tachidesk.server.user.requireUser
 import suwayomi.tachidesk.server.user.requireUserWithBasicFallback
 import tools.jackson.module.kotlin.jacksonObjectMapper
@@ -41,7 +43,7 @@ import java.time.Instant
  *  - GET  /api/v1/mod/archive/status: archive availability/index status; when unavailable archived chapters wait instead of using sources.
  */
 object ModController {
-    const val MOD_VERSION = "1.0.0-mod.3.2"
+    const val MOD_VERSION = "1.0.0-mod.3.3"
     const val MOD_API_VERSION = 2
     val MOD_CAPABILITIES =
         listOf(
@@ -62,6 +64,8 @@ object ModController {
             "sourcePause",
             "downloadQueueSummary",
             "queueDedupe",
+            "forceResync",
+            "clientLimits",
         )
     private const val ONLINE_WINDOW_SECONDS = 300L
     private val logger = KotlinLogging.logger {}
@@ -145,6 +149,15 @@ object ModController {
         val name: String = "",
     )
 
+    data class ModServerSettingsRequest(
+        val maxDownloadQueueSize: Int? = null,
+        val maxSourcesInParallel: Int? = null,
+        val clientMaxActiveSeries: Int? = null,
+        val clientChaptersPerSeries: Int? = null,
+        val clientPendingPerSeries: Int? = null,
+        val clientQueueMaxChapters: Int? = null,
+    )
+
     data class ModDeviceState(
         val deviceId: String = "",
         val name: String = "Device",
@@ -172,6 +185,8 @@ object ModController {
         val devices: Map<String, ModDeviceState> = emptyMap(),
         val reports: List<ModReportEntry> = emptyList(),
         val revision: Long = 0,
+        val resyncGeneration: Long = 0,
+        val resyncRequestedAt: String? = null,
     )
 
     data class ModState(
@@ -186,6 +201,17 @@ object ModController {
         val mergedKeepRules: List<ModKeepRule> = emptyList(),
         val userRevision: Long = 0,
         val serverTime: String = "",
+        val resyncGeneration: Long = 0,
+        val resyncRequestedAt: String? = null,
+        val clientLimits: ModClientLimits = ModClientLimits(),
+    )
+
+    /** Server-controlled defaults for server -> device download scheduling. */
+    data class ModClientLimits(
+        val maxActiveSeries: Int = 4,
+        val chaptersPerSeries: Int = 2,
+        val pendingPerSeries: Int = 3,
+        val queueMaxChapters: Int = 50,
     )
 
     private val syncRateWindows = mutableMapOf<String, ArrayDeque<Long>>()
@@ -256,6 +282,84 @@ object ModController {
                 false
             }
         }
+
+    private fun isAdminUser(ctx: Context): Boolean {
+        val user = ctx.getAttribute(Attribute.TachideskUser)
+        return user is UserType.Admin ||
+            (user is UserType.Visitor && ctx.getAttribute(Attribute.TachideskBasic))
+    }
+
+    private fun serverSettingsSnapshot(): Map<String, Int> =
+        linkedMapOf(
+            "maxDownloadQueueSize" to serverConfig.maxDownloadQueueSize.value,
+            "maxSourcesInParallel" to serverConfig.maxSourcesInParallel.value,
+            "clientMaxActiveSeries" to serverConfig.clientMaxActiveSeries.value,
+            "clientChaptersPerSeries" to serverConfig.clientChaptersPerSeries.value,
+            "clientPendingPerSeries" to serverConfig.clientPendingPerSeries.value,
+            "clientQueueMaxChapters" to serverConfig.clientQueueMaxChapters.value,
+        )
+
+    fun updateServerSettings(ctx: Context) {
+        userId(ctx)
+        if (!isAdminUser(ctx)) {
+            ctx.status(HttpStatus.FORBIDDEN).json(mapOf("ok" to false, "error" to "admin only"))
+            return
+        }
+        val req =
+            try {
+                ctx.jsonMapper().fromJsonString<ModServerSettingsRequest>(ctx.body().ifBlank { "{}" })
+            } catch (e: Exception) {
+                ctx.status(HttpStatus.BAD_REQUEST).json(mapOf("ok" to false, "error" to "invalid json"))
+                return
+            }
+        fun bad(message: String): Boolean {
+            ctx.status(HttpStatus.BAD_REQUEST).json(mapOf("ok" to false, "error" to message))
+            return false
+        }
+        req.maxDownloadQueueSize?.let {
+            if (it !in 0..100000) {
+                bad("maxDownloadQueueSize must be 0..100000")
+                return
+            }
+            serverConfig.maxDownloadQueueSize.value = it
+        }
+        req.maxSourcesInParallel?.let {
+            if (it !in 1..20) {
+                bad("maxSourcesInParallel must be 1..20")
+                return
+            }
+            serverConfig.maxSourcesInParallel.value = it
+        }
+        req.clientMaxActiveSeries?.let {
+            if (it !in 1..20) {
+                bad("clientMaxActiveSeries must be 1..20")
+                return
+            }
+            serverConfig.clientMaxActiveSeries.value = it
+        }
+        req.clientChaptersPerSeries?.let {
+            if (it !in 1..20) {
+                bad("clientChaptersPerSeries must be 1..20")
+                return
+            }
+            serverConfig.clientChaptersPerSeries.value = it
+        }
+        req.clientPendingPerSeries?.let {
+            if (it !in 1..100) {
+                bad("clientPendingPerSeries must be 1..100")
+                return
+            }
+            serverConfig.clientPendingPerSeries.value = it
+        }
+        req.clientQueueMaxChapters?.let {
+            if (it !in 0..1000) {
+                bad("clientQueueMaxChapters must be 0..1000")
+                return
+            }
+            serverConfig.clientQueueMaxChapters.value = it
+        }
+        ctx.json(linkedMapOf("ok" to true, "serverSettings" to serverSettingsSnapshot()))
+    }
 
     private fun userId(ctx: Context): Int =
         ctx.getAttribute(Attribute.TachideskUser).let { user ->
@@ -361,6 +465,15 @@ object ModController {
             mergedKeepRules = mergeKeepRules(devices),
             userRevision = user.revision,
             serverTime = Instant.now().toString(),
+            resyncGeneration = user.resyncGeneration,
+            resyncRequestedAt = user.resyncRequestedAt,
+            clientLimits =
+                ModClientLimits(
+                    maxActiveSeries = serverConfig.clientMaxActiveSeries.value,
+                    chaptersPerSeries = serverConfig.clientChaptersPerSeries.value,
+                    pendingPerSeries = serverConfig.clientPendingPerSeries.value,
+                    queueMaxChapters = serverConfig.clientQueueMaxChapters.value,
+                ),
         )
     }
 
@@ -555,6 +668,34 @@ object ModController {
         ctx.json(mapOf("ok" to true, "sourceId" to sourceId.toString(), "resumedCount" to resumed))
     }
 
+    fun retrySource(ctx: Context) {
+        userId(ctx)
+        if (!isAdminUser(ctx)) {
+            ctx.status(HttpStatus.FORBIDDEN).json(mapOf("ok" to false, "error" to "admin only"))
+            return
+        }
+        val sourceId = ctx.pathParam("sourceId").toLongOrNull()
+        if (sourceId == null) {
+            ctx.status(HttpStatus.BAD_REQUEST).json(mapOf("ok" to false, "error" to "invalid sourceId"))
+            return
+        }
+        ctx.json(DownloadManager.retrySource(sourceId, skipFailing = false))
+    }
+
+    fun skipAndRetrySource(ctx: Context) {
+        userId(ctx)
+        if (!isAdminUser(ctx)) {
+            ctx.status(HttpStatus.FORBIDDEN).json(mapOf("ok" to false, "error" to "admin only"))
+            return
+        }
+        val sourceId = ctx.pathParam("sourceId").toLongOrNull()
+        if (sourceId == null) {
+            ctx.status(HttpStatus.BAD_REQUEST).json(mapOf("ok" to false, "error" to "invalid sourceId"))
+            return
+        }
+        ctx.json(DownloadManager.retrySource(sourceId, skipFailing = true))
+    }
+
     fun dedupeQueue(ctx: Context) {
         userId(ctx)
         ctx.json(mapOf("ok" to true, "removed" to DownloadManager.dedupeQueue()))
@@ -591,6 +732,14 @@ object ModController {
                 "parkUntil" to park?.let { Instant.ofEpochMilli(it.untilMs).toString() },
                 "parkUntilMs" to park?.untilMs,
                 "parkMessage" to park?.message,
+                "parkFailures" to park?.failures,
+                "parkUpdatedAt" to park?.updatedAt,
+                "parkChapterId" to park?.chapterId,
+                "parkMangaId" to park?.mangaId,
+                "parkStage" to park?.stage,
+                "parkException" to park?.exception,
+                "parkRootCause" to park?.rootCause,
+                "parkStackTop" to park?.stackTop,
             )
         }
     }
@@ -631,6 +780,9 @@ object ModController {
                 "available" to (status["available"] == true),
                 "indexAvailable" to (ids != null),
                 "chapterIds" to (ids ?: emptyList<Int>()),
+                "mangaIds" to (ArchiveBridge.archivedMangaIds() ?: emptyList<Int>()),
+                "indexedChapters" to status["indexedChapters"],
+                "indexedSeries" to status["indexedSeries"],
             ),
         )
     }
@@ -646,6 +798,12 @@ object ModController {
                 "archiveCache" to readArchiveMetrics(),
                 "archiveStatus" to ArchiveBridge.archiveStatus(),
                 "sources" to sourceStatesResponse(),
+                "forceResync" to
+                    linkedMapOf(
+                        "generation" to userState.resyncGeneration,
+                        "requestedAt" to userState.resyncRequestedAt,
+                    ),
+                "serverSettings" to serverSettingsSnapshot(),
             )
         if (ctx.queryParam("view") == "html") {
             val embedded = mapper.writeValueAsString(snapshot).replace("</", "<\\/")
@@ -684,11 +842,32 @@ object ModController {
         <body>
           <h1>Suwayomi Mod Distribution</h1>
           <div class="muted" id="meta">Loading...</div>
+          <div class="card" style="margin:14px 0;max-width:560px">
+            <span class="muted">Force all clients on this account to resync keep rules and server-queue state on their next sync (generation <b id="resyncGen">0</b>, requested <span id="resyncAt">never</span>).</span>
+            <div style="margin-top:8px"><button id="resyncBtn" style="background:#b33;color:#fff;border:0;border-radius:6px;padding:8px 12px;cursor:pointer">Force resync all clients</button></div>
+          </div>
+          <h2>Server controls</h2>
+          <div class="devices">
+            <div class="device" style="max-width:620px">
+              <b>Queue and client limits</b>
+              <div style="display:grid;grid-template-columns:1fr 110px;gap:8px;align-items:center">
+                <span>Max server queue (0 = unlimited)</span><input id="setMaxDownloadQueueSize" type="number" min="0" max="100000">
+                <span>Max parallel sources</span><input id="setMaxSourcesInParallel" type="number" min="1" max="20">
+                <span>Client active series</span><input id="setClientMaxActiveSeries" type="number" min="1" max="20">
+                <span>Client chapters per series</span><input id="setClientChaptersPerSeries" type="number" min="1" max="20">
+                <span>Client pending per series</span><input id="setClientPendingPerSeries" type="number" min="1" max="100">
+                <span>Client queue max (0 = unlimited)</span><input id="setClientQueueMaxChapters" type="number" min="0" max="1000">
+              </div>
+              <div style="margin-top:10px"><button id="saveSettingsBtn" style="background:#2e6b3a;color:#fff;border:0;border-radius:6px;padding:8px 12px;cursor:pointer">Save server controls</button> <span id="settingsMsg" class="muted"></span></div>
+            </div>
+          </div>
           <div class="cards" id="cards"></div>
           <h2>Devices</h2>
           <div class="devices" id="devices"></div>
           <h2>Sources</h2>
           <div class="devices" id="sources"></div>
+          <h2>Blocked sources troubleshooting</h2>
+          <div class="devices" id="blocked"></div>
           <h2>Active page transfers</h2>
           <table><thead><tr><th>Started</th><th>Device</th><th>Manga</th><th>Chapter / Page</th><th>Route</th><th>Elapsed</th></tr></thead><tbody id="active"></tbody></table>
           <h2>Recent sends &amp; archive activity</h2>
@@ -701,6 +880,20 @@ object ModController {
             const routeLabel = (r) => ({local:'Local', archive_restored:'Archive restored', source_online:'Source online'}[r] || (r || '—'));
             function render() {
               const d = data.distribution || {}; const c = d.counters || {}; const cache = data.archiveCache || {};
+              const fr = data.forceResync || {};
+              document.getElementById('resyncGen').textContent = fr.generation ?? 0;
+              document.getElementById('resyncAt').textContent = fr.requestedAt || 'never';
+              const ss = data.serverSettings || {};
+              const setVal = (id, v) => {
+                const el = document.getElementById(id);
+                if (el && document.activeElement !== el) el.value = v;
+              };
+              setVal('setMaxDownloadQueueSize', ss.maxDownloadQueueSize ?? 0);
+              setVal('setMaxSourcesInParallel', ss.maxSourcesInParallel ?? 10);
+              setVal('setClientMaxActiveSeries', ss.clientMaxActiveSeries ?? 4);
+              setVal('setClientChaptersPerSeries', ss.clientChaptersPerSeries ?? 2);
+              setVal('setClientPendingPerSeries', ss.clientPendingPerSeries ?? 3);
+              setVal('setClientQueueMaxChapters', ss.clientQueueMaxChapters ?? 50);
               document.getElementById('meta').textContent = 'Server mod ' + (data.serverMod?.version || '?') + ' · API ' + (data.serverMod?.apiVersion || '?') + ' · server ' + (data.serverMod?.serverVersion || '?') + ' · updated ' + (d.serverTime || '');
               document.getElementById('cards').innerHTML = [
                 ['Pages served', c.pagesServed], ['Data served', fmtBytes(c.bytesServed)], ['Page errors', c.pageErrors],
@@ -727,6 +920,29 @@ object ModController {
                 if (s.parked) lines.push('Parked: ' + (s.parkKind || '') + (s.parkStatus ? ' HTTP ' + s.parkStatus : '') + (s.parkUntil ? ' until ' + s.parkUntil : '') + (s.parkMessage ? ' · ' + s.parkMessage : ''));
                 return '<div class="device"><b>' + esc(s.sourceName || ('Source ' + s.sourceId)) + '</b><div>' + lines.filter(Boolean).map(esc).join('<br>') + '</div></div>';
               }).join('') : '<div class="muted">No paused or parked sources.</div>';
+              const blocked = sources.filter(s => s.parked || s.paused);
+              document.getElementById('blocked').innerHTML = blocked.length ? blocked.map(s => {
+                const lines = [];
+                if (s.parked) {
+                  lines.push('Parked: ' + (s.parkKind || '') + (s.parkStatus ? ' HTTP ' + s.parkStatus : '') + ' | failures ' + (s.parkFailures ?? '?') + ' | until ' + (s.parkUntil || '?'));
+                  const left = Math.max(0, Math.round(((s.parkUntilMs || 0) - Date.now()) / 60000));
+                  lines.push('Next retry in ~' + left + ' min');
+                  if (s.parkChapterId != null) lines.push('Failing chapter: ' + s.parkChapterId + (s.parkMangaId != null ? ' (manga ' + s.parkMangaId + ')' : ''));
+                  if (s.parkStage) lines.push('Stage: ' + s.parkStage);
+                  if (s.parkException) lines.push('Error: ' + s.parkException);
+                  if (s.parkRootCause && s.parkRootCause !== s.parkException) lines.push('Root cause: ' + s.parkRootCause);
+                  if (s.parkMessage) lines.push('Message: ' + s.parkMessage);
+                }
+                if (s.paused) lines.push('Manually paused until ' + (s.pausedUntil || '?') + ' | pending ' + (s.pendingCount || 0) + (s.reason ? ' | ' + s.reason : ''));
+                const actions = [];
+                if (s.parked) {
+                  actions.push('<button data-src-action="retry" data-src-id="' + esc(s.sourceId) + '" style="background:#2e6b3a;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer">Clear park &amp; retry</button>');
+                  if (s.parkChapterId != null) actions.push('<button data-src-action="skip" data-src-id="' + esc(s.sourceId) + '" style="background:#8a5a1a;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer">Skip failing chapter &amp; retry</button>');
+                }
+                if (s.paused) actions.push('<button data-src-action="resume" data-src-id="' + esc(s.sourceId) + '" style="background:#2e6b3a;color:#fff;border:0;border-radius:6px;padding:6px 10px;cursor:pointer">Resume source</button>');
+                const stack = s.parkStackTop ? '<details style="margin-top:6px"><summary>Stack trace (top)</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:180px;overflow:auto">' + esc(s.parkStackTop) + '</pre></details>' : '';
+                return '<div class="device"><b>' + esc(s.sourceName || ('Source ' + s.sourceId)) + '</b><div>' + lines.filter(Boolean).map(esc).join('<br>') + '</div>' + stack + '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' + actions.join('') + '</div></div>';
+              }).join('') : '<div class="muted">No blocked or paused sources.</div>';
               document.getElementById('active').innerHTML = active.map(a => '<tr><td>'+esc(a.startedAt)+'</td><td>'+esc(deviceName(a))+'</td><td>'+esc(a.mangaId ?? '-')+'</td><td>'+esc((a.chapterIndex ?? '-') + ' / ' + (a.pageIndex ?? '-'))+'</td><td>'+esc(routeLabel(a.route))+'</td><td>'+esc(a.elapsedMs ?? 0)+' ms</td></tr>').join('') || '<tr><td colspan="6" class="muted">No page transfers in flight right now.</td></tr>';
               document.getElementById('rows').innerHTML = (d.recent || []).slice().reverse().map(e => '<tr><td>'+esc(e.at)+'</td><td>'+esc(e.kind === 'page' ? 'Page send' : 'Archive restore')+'</td><td>'+esc(deviceName(e))+'</td><td>'+esc(e.mangaId ?? '-')+'</td><td>'+esc(e.chapterId ?? ((e.chapterIndex ?? '-') + ' / ' + (e.pageIndex ?? '-')))+'</td><td>'+esc(routeLabel(e.route))+'</td><td class="'+(e.status === 'served' || e.status === 'restored' ? 'ok' : (e.status === 'not_archived' ? 'warn' : 'bad'))+'">'+esc(e.status)+'</td><td>'+esc(e.kind === 'page' ? fmtBytes(e.bytes) : '—')+'</td><td>'+esc(e.durationMs ?? 0)+'</td><td>'+esc(e.detail || '')+'</td></tr>').join('') || '<tr><td colspan="10" class="muted">No activity yet</td></tr>';
             }
@@ -739,6 +955,43 @@ object ModController {
               render();
             }
             render(); setInterval(refresh, 3000);
+            document.getElementById('blocked').addEventListener('click', async (ev) => {
+              const btn = ev.target.closest ? ev.target.closest('button[data-src-action]') : null;
+              if (!btn) return;
+              const action = btn.getAttribute('data-src-action');
+              const sid = btn.getAttribute('data-src-id');
+              if (action === 'skip' && !confirm('Skip the failing chapter and clear this source park?')) return;
+              const tok = new URLSearchParams(location.search).get('token');
+              const url = 'sources/' + encodeURIComponent(sid) + '/' + action + (tok ? '?token=' + encodeURIComponent(tok) : '');
+              const r = await fetch(url, {method:'POST', credentials:'same-origin'});
+              if (!r.ok) { alert('Action failed: HTTP ' + r.status); return; }
+              await refresh();
+            });
+            document.getElementById('resyncBtn').addEventListener('click', async () => {
+              if (!confirm('Force every client on this account to push/pull keep rules and rebuild its server-request queue on next sync?')) return;
+              const tok = new URLSearchParams(location.search).get('token');
+              const url = 'resync' + (tok ? '?token=' + encodeURIComponent(tok) : '');
+              const r = await fetch(url, {method:'POST', credentials:'same-origin'});
+              if (!r.ok) { alert('Resync trigger failed: HTTP ' + r.status); return; }
+              await refresh();
+            });
+            document.getElementById('saveSettingsBtn').addEventListener('click', async () => {
+              const tok = new URLSearchParams(location.search).get('token');
+              const url = 'settings' + (tok ? '?token=' + encodeURIComponent(tok) : '');
+              const body = {
+                maxDownloadQueueSize: Number(document.getElementById('setMaxDownloadQueueSize').value),
+                maxSourcesInParallel: Number(document.getElementById('setMaxSourcesInParallel').value),
+                clientMaxActiveSeries: Number(document.getElementById('setClientMaxActiveSeries').value),
+                clientChaptersPerSeries: Number(document.getElementById('setClientChaptersPerSeries').value),
+                clientPendingPerSeries: Number(document.getElementById('setClientPendingPerSeries').value),
+                clientQueueMaxChapters: Number(document.getElementById('setClientQueueMaxChapters').value)
+              };
+              const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin', body: JSON.stringify(body)});
+              const msg = document.getElementById('settingsMsg');
+              if (!r.ok) { msg.textContent = 'Save failed: HTTP ' + r.status; return; }
+              msg.textContent = 'Saved';
+              await refresh();
+            });
           </script>
         </body>
         </html>
@@ -797,5 +1050,28 @@ object ModController {
         val uid = userId(ctx)
         val user = loadUserState(uid)
         ctx.json(devicesResponse(user))
+    }
+
+    /** Admin-only trigger: bump this account's generation so all of its clients resync on next contact. */
+    fun forceResync(ctx: Context) {
+        val uid = userId(ctx)
+        if (!isAdminUser(ctx)) {
+            ctx.status(HttpStatus.FORBIDDEN).json(mapOf("ok" to false, "error" to "admin only"))
+            return
+        }
+        val next =
+            updateUser(uid) { current ->
+                current.copy(
+                    resyncGeneration = current.resyncGeneration + 1,
+                    resyncRequestedAt = Instant.now().toString(),
+                )
+            }
+        ctx.json(
+            linkedMapOf(
+                "ok" to true,
+                "resyncGeneration" to next.resyncGeneration,
+                "resyncRequestedAt" to next.resyncRequestedAt,
+            ),
+        )
     }
 }

@@ -35,8 +35,12 @@ object GlobalAPI {
                 get("", ModController::sources)
                 post("{sourceId}/pause", ModController::pauseSource)
                 post("{sourceId}/resume", ModController::resumeSource)
+                post("{sourceId}/retry", ModController::retrySource)
+                post("{sourceId}/skip", ModController::skipAndRetrySource)
             }
             post("queue/dedupe", ModController::dedupeQueue)
+            post("resync", ModController::forceResync)
+            post("settings", ModController::updateServerSettings)
             path("devices") {
                 get("", ModController::devices)
                 post("{deviceId}/sync", ModController::syncDevice)

@@ -29,6 +29,8 @@ import suwayomi.tachidesk.manga.model.dataclass.CategoryDataClass
 import suwayomi.tachidesk.manga.model.dataclass.MangaDataClass
 import suwayomi.tachidesk.manga.model.table.CategoryMangaTable
 import suwayomi.tachidesk.manga.model.table.CategoryTable
+import suwayomi.tachidesk.archive.ArchiveBridge
+import suwayomi.tachidesk.archive.ArchiveDownloaded
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
@@ -191,7 +193,11 @@ object CategoryManga {
                 }
 
             // Join with the ChapterTable to fetch the last read chapter for each manga
-            query.groupBy(*mangaWithUser.columns.toTypedArray()).map(transform)
+            val mangas = query.groupBy(*mangaWithUser.columns.toTypedArray()).map(transform)
+            val archiveAware = ArchiveBridge.isEnabled() && ArchiveBridge.archivedChapterIdSet().isNotEmpty()
+            if (!archiveAware) return@transaction mangas
+            val counts = ArchiveDownloaded.downloadCountsByManga(userId, mangas.map { it.id })
+            mangas.map { it.copy(downloadCount = (counts[it.id] ?: 0).toLong()) }
         }
     }
 

@@ -14,11 +14,19 @@ import graphql.schema.DataFetchingEnvironment
 import org.jetbrains.exposed.v1.core.Column
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNotNull
+import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.not
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.andWhere
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import suwayomi.tachidesk.archive.ArchiveBridge
 import suwayomi.tachidesk.graphql.directives.RequireAuth
 import suwayomi.tachidesk.graphql.queries.filter.BooleanFilter
 import suwayomi.tachidesk.graphql.queries.filter.DoubleFilter
@@ -57,6 +65,76 @@ import java.util.concurrent.CompletableFuture
  * - Filter in library
  * - Get page list?
  */
+private const val ARCHIVE_QUERY_CHUNK = 500
+
+/** SQL condition matching chapters present in the archive mirror index. */
+private fun archivedChaptersOp(): Op<Boolean>? {
+    val ids = ArchiveBridge.archivedChapterIdSet()
+    if (ids.isEmpty()) return null
+    val chunks = ids.toList().chunked(ARCHIVE_QUERY_CHUNK)
+    var op: Op<Boolean> = ChapterTable.id inList chunks.first()
+    for (chunk in chunks.drop(1)) {
+        op = op.or(ChapterTable.id inList chunk)
+    }
+    return op
+}
+
+/**
+ * GraphQL chapter filter for effective download state (local/user download OR archived).
+ * Archived chapters count as downloaded on the server.
+ */
+private fun effectiveDownloadedFilter(filter: BooleanFilter?): Op<Boolean>? {
+    filter ?: return null
+    val local = coalesceDefault(ChapterUserTable.isDownloaded, false)
+    val archivedSet = ArchiveBridge.archivedChapterIdSet()
+    if (archivedSet.isEmpty()) return andFilterWithCompare(local, filter)
+    val archivedChunks = archivedSet.toList().chunked(ARCHIVE_QUERY_CHUNK)
+    var archived: Op<Boolean> = ChapterTable.id inList archivedChunks.first()
+    for (chunk in archivedChunks.drop(1)) {
+        archived = archived.or(ChapterTable.id inList chunk)
+    }
+
+    fun eqValue(value: Boolean): Op<Boolean> =
+        if (value) {
+            (local eq true).or(archived)
+        } else {
+            (local eq false).and(not(archived))
+        }
+
+    val opAnd = OpAnd()
+    opAnd.andWhere(filter.equalTo) { eqValue(it) }
+    opAnd.andWhere(filter.notEqualTo) { not(eqValue(it)) }
+    filter.notEqualToAll?.forEach { opAnd.andWhere(not(eqValue(it))) }
+    filter.notEqualToAny?.let { values ->
+        if (values.isNotEmpty()) opAnd.andWhere(values.map { not(eqValue(it)) }.reduce { acc, op -> acc.or(op) })
+    }
+    opAnd.andWhere(filter.distinctFrom) { not(eqValue(it)) }
+    filter.distinctFromAll?.forEach { opAnd.andWhere(not(eqValue(it))) }
+    filter.distinctFromAny?.let { values ->
+        if (values.isNotEmpty()) opAnd.andWhere(values.map { not(eqValue(it)) }.reduce { acc, op -> acc.or(op) })
+    }
+    opAnd.andWhere(filter.notDistinctFrom) { eqValue(it) }
+    filter.`in`?.let { values ->
+        if (values.isEmpty()) {
+            opAnd.andWhere(local.isNull())
+        } else {
+            opAnd.andWhere(values.map { eqValue(it) }.reduce { acc, op -> acc.or(op) })
+        }
+    }
+    filter.notIn?.let { values ->
+        if (values.isEmpty()) {
+            opAnd.andWhere(local.isNotNull())
+        } else {
+            opAnd.andWhere(values.map { not(eqValue(it)) }.reduce { acc, op -> acc.or(op) })
+        }
+    }
+    if (filter.isNull != null) {
+        // Effective downloaded is never null; keep parity with the old coalesced column filter.
+        opAnd.andWhere(if (filter.isNull) local.isNull() else local.isNotNull())
+    }
+    return opAnd.op
+}
+
 class ChapterQuery {
     @RequireAuth
     fun chapter(
@@ -152,7 +230,17 @@ class ChapterQuery {
             opAnd.eq(sourceOrder, ChapterTable.sourceOrder)
             opAnd.eq(realUrl, ChapterTable.realUrl)
             opAnd.eq(fetchedAt, ChapterTable.fetchedAt)
-            opAnd.eq(isDownloaded, coalesceDefault(ChapterUserTable.isDownloaded, false))
+            if (isDownloaded != null) {
+                val local = coalesceDefault(ChapterUserTable.isDownloaded, false) eq isDownloaded
+                val archived = archivedChaptersOp()
+                opAnd.andWhere(
+                    when {
+                        archived == null -> local
+                        isDownloaded -> local.or(archived)
+                        else -> local.and(not(archived))
+                    },
+                )
+            }
             opAnd.eq(pageCount, ChapterTable.pageCount)
 
             return opAnd.op
@@ -197,7 +285,7 @@ class ChapterQuery {
                 andFilterWithCompare(ChapterTable.sourceOrder, sourceOrder),
                 andFilterWithCompareString(ChapterTable.realUrl, realUrl),
                 andFilterWithCompare(ChapterTable.fetchedAt, fetchedAt),
-                andFilterWithCompare(coalesceDefault(ChapterUserTable.isDownloaded, false), isDownloaded),
+                effectiveDownloadedFilter(isDownloaded),
                 andFilterWithCompare(ChapterTable.pageCount, pageCount),
             )
 

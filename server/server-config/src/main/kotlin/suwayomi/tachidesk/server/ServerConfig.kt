@@ -218,6 +218,58 @@ class ServerConfig(
         description = "Time in hours",
     )
 
+    val maxDownloadQueueSize: MutableStateFlow<Int> by IntSetting(
+        protoNumber = 101,
+        group = SettingGroup.DOWNLOADER,
+        privacySafe = true,
+        defaultValue = 0,
+        min = 0,
+        max = 100000,
+        description =
+            "Maximum chapters allowed in the server download queue (0 = unlimited). " +
+                "When set, the server rejects queue additions beyond this limit; clients cannot override it.",
+    )
+
+    val clientMaxActiveSeries: MutableStateFlow<Int> by IntSetting(
+        protoNumber = 102,
+        group = SettingGroup.DOWNLOADER,
+        privacySafe = true,
+        defaultValue = 4,
+        min = 1,
+        max = 20,
+        description = "Server-controlled maximum series a client may download from the server at once.",
+    )
+
+    val clientChaptersPerSeries: MutableStateFlow<Int> by IntSetting(
+        protoNumber = 103,
+        group = SettingGroup.DOWNLOADER,
+        privacySafe = true,
+        defaultValue = 2,
+        min = 1,
+        max = 20,
+        description = "Server-controlled maximum chapters per series a client may download from the server at once.",
+    )
+
+    val clientPendingPerSeries: MutableStateFlow<Int> by IntSetting(
+        protoNumber = 104,
+        group = SettingGroup.DOWNLOADER,
+        privacySafe = true,
+        defaultValue = 3,
+        min = 1,
+        max = 100,
+        description = "Server-controlled maximum pending chapters per series in a client's download queue.",
+    )
+
+    val clientQueueMaxChapters: MutableStateFlow<Int> by IntSetting(
+        protoNumber = 105,
+        group = SettingGroup.DOWNLOADER,
+        privacySafe = true,
+        defaultValue = 50,
+        min = 0,
+        max = 1000,
+        description = "Server-controlled maximum client download queue size (0 = unlimited).",
+    )
+
     val downloadAsCbz: MutableStateFlow<Boolean> by BooleanSetting(
         protoNumber = 15,
         group = SettingGroup.DOWNLOADER,
@@ -325,7 +377,7 @@ class ServerConfig(
         protoNumber = 23,
         group = SettingGroup.EXTENSION,
         privacySafe = true,
-        defaultValue = 6,
+        defaultValue = 10,
         min = 1,
         max = 20,
         description =

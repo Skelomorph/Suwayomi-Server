@@ -46,6 +46,7 @@ import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdateType
 import suwayomi.tachidesk.manga.impl.download.model.DownloadUpdates
 import suwayomi.tachidesk.manga.impl.download.model.OldDownloadStatus
 import suwayomi.tachidesk.manga.impl.download.model.Status
+import suwayomi.tachidesk.archive.ArchiveBridge
 import suwayomi.tachidesk.mod.SourcePause
 import suwayomi.tachidesk.mod.SourcePauseRecord
 import suwayomi.tachidesk.mod.SourceRateLimit
@@ -122,6 +123,43 @@ object DownloadManager {
         download: DownloadUpdate? = null,
     ) {
         notifyAllClients(immediate, listOfNotNull(download))
+    }
+
+    /** Admin troubleshooting: clear a source park and optionally skip its failing chapter. */
+    fun retrySource(
+        sourceId: Long,
+        skipFailing: Boolean = false,
+    ): Map<String, Any?> {
+        val park = SourceRateLimit.parkState(sourceId)
+        var skippedChapterId: Int? = null
+        if (skipFailing) {
+            val failingId = park?.chapterId
+            val item = failingId?.let { id -> downloadQueue.firstOrNull { it.chapterId == id } }
+            if (item != null) {
+                item.state = Error
+                item.progress = 0f
+                item.errorCode = "SKIPPED_ADMIN"
+                item.errorMessage = "Skipped from server troubleshooting"
+                skippedChapterId = item.chapterId
+                notifyAllClients(false, listOf(DownloadUpdate(DownloadUpdateType.ERROR, item, -1)))
+            }
+        }
+        SourceRateLimit.noteSuccess(sourceId)
+        downloadQueue
+            .filter { it.sourceId == sourceId && it.state == Queued && it.errorCode != null }
+            .forEach {
+                it.errorCode = null
+                it.errorMessage = null
+                it.progress = 0f
+            }
+        triggerSaveDownloadQueue()
+        notifyAllClients()
+        refreshDownloaders()
+        return linkedMapOf(
+            "ok" to true,
+            "sourceId" to sourceId.toString(),
+            "skippedChapterId" to skippedChapterId,
+        )
     }
 
     fun restoreAndResumeDownloads() {
@@ -385,10 +423,13 @@ object DownloadManager {
                     this[ChapterUserTable.isDownloadRequested] = true
                 }
 
-                val chapterIdsToEnqueue = existingChapterIds.filter { isDownloadedById[it] == false }.toSet()
+                val archivedChapterIds = ArchiveBridge.archivedChapterIdSet()
+                val chapterIdsToEnqueue =
+                    existingChapterIds.filter { isDownloadedById[it] == false && it !in archivedChapterIds }.toSet()
 
-                // the shared download already exists, so it counts as downloaded for the user right away
-                val chapterIdsAlreadyDownloaded = existingChapterIds.filter { it !in chapterIdsToEnqueue }
+                // the shared download or archive copy already exists, so it counts as downloaded for the user right away
+                val chapterIdsAlreadyDownloaded =
+                    existingChapterIds.filter { it !in chapterIdsToEnqueue && it !in archivedChapterIds }
                 if (chapterIdsAlreadyDownloaded.isNotEmpty()) {
                     ChapterUserTable.update({
                         (ChapterUserTable.user eq userId) and
@@ -479,7 +520,8 @@ object DownloadManager {
             existingIdentities[item.chapterId]?.let { key -> identityToQueueId.putIfAbsent(key, item.chapterId) }
         }
         val accepted = mutableListOf<Pair<MangaDataClass, ChapterDataClass>>()
-        val maxQueueItems = System.getenv("SUWAYOMI_MOD_MAX_QUEUE")?.toIntOrNull()?.takeIf { it > 0 } ?: 2000
+        val configuredCap = serverConfig.maxDownloadQueueSize.value
+        val maxQueueItems = if (configuredCap > 0) configuredCap else Int.MAX_VALUE
         var activeCount = downloadQueue.count { it.state != Pending && it.state != Finished }
         for ((manga, chapter) in inputs) {
             val key = chapterIdentityKey(manga.id, chapter.chapterNumber, chapter.name, chapter.scanlator)
@@ -489,7 +531,7 @@ object DownloadManager {
                 continue
             }
             if (existingId != chapter.id) {
-                if (activeCount >= maxQueueItems) {
+                if (configuredCap > 0 && activeCount >= maxQueueItems) {
                     logger.info { "Queue backpressure cap $maxQueueItems reached; skipping chapter ${chapter.id}" }
                     continue
                 }

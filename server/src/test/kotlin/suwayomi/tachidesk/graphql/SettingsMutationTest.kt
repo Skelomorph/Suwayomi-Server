@@ -47,12 +47,12 @@ class SettingsMutationTest : GraphQLTest() {
 
             response.assertNoErrors()
             assertEquals(
-                6,
+                10,
                 (response.dataPath("settings", "maxSourcesInParallel") as Number).toInt(),
                 "users without MANAGE_SETTINGS should see the default value",
             )
         } finally {
-            serverConfig.maxSourcesInParallel.value = 6
+            serverConfig.maxSourcesInParallel.value = 10
         }
     }
 
@@ -79,7 +79,7 @@ class SettingsMutationTest : GraphQLTest() {
                 "users with MANAGE_SETTINGS should see the real value",
             )
         } finally {
-            serverConfig.maxSourcesInParallel.value = 6
+            serverConfig.maxSourcesInParallel.value = 10
         }
     }
 
@@ -136,12 +136,12 @@ class SettingsMutationTest : GraphQLTest() {
                 "the global setting must not be changed",
             )
             assertEquals(
-                6,
+                10,
                 (response.dataPath("setSettings", "settings", "maxSourcesInParallel") as Number).toInt(),
                 "the payload should show the masked default value",
             )
         } finally {
-            serverConfig.maxSourcesInParallel.value = 6
+            serverConfig.maxSourcesInParallel.value = 10
         }
     }
 
@@ -200,7 +200,7 @@ class SettingsMutationTest : GraphQLTest() {
 
     @Test
     fun setSettingsUpdatesGlobalSettingsWithManageSettings() {
-        serverConfig.maxSourcesInParallel.value = 6
+        serverConfig.maxSourcesInParallel.value = 10
         try {
             val response =
                 graphql(
@@ -225,13 +225,13 @@ class SettingsMutationTest : GraphQLTest() {
                 "the payload should show the real value",
             )
         } finally {
-            serverConfig.maxSourcesInParallel.value = 6
+            serverConfig.maxSourcesInParallel.value = 10
         }
     }
 
     @AfterEach
     fun tearDown() {
-        serverConfig.maxSourcesInParallel.value = 6
+        serverConfig.maxSourcesInParallel.value = 10
         transaction {
             UserSettingsTable.deleteAll()
             UserAccountTable.deleteWhere { UserAccountTable.id neq 1 }

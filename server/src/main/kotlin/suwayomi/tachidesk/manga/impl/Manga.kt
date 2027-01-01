@@ -54,6 +54,8 @@ import suwayomi.tachidesk.manga.impl.util.storage.ImageUtil
 import suwayomi.tachidesk.manga.impl.util.updateMangaDownloadDir
 import suwayomi.tachidesk.manga.model.dataclass.ChapterDataClass
 import suwayomi.tachidesk.manga.model.dataclass.IncludeOrExclude
+import suwayomi.tachidesk.archive.ArchiveBridge
+import suwayomi.tachidesk.archive.ArchiveDownloaded
 import suwayomi.tachidesk.manga.model.dataclass.MangaDataClass
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
@@ -271,12 +273,19 @@ object Manga {
                     .where { (ChapterTable.manga eq mangaId) and (ChapterUserTable.isRead eq false or (ChapterUserTable.isRead.isNull())) }
                     .count()
 
-            val downloadCount =
+            val localDownloadCount =
                 ChapterTable
                     .getWithUserData(userId)
                     .selectAll()
                     .where { (ChapterTable.manga eq mangaId) and (ChapterUserTable.isDownloaded eq true) }
                     .count()
+            val archiveAware = ArchiveBridge.isEnabled() && ArchiveBridge.archivedChapterIdSet().isNotEmpty()
+            val downloadCount =
+                if (archiveAware) {
+                    ArchiveDownloaded.downloadCountsByManga(userId, listOf(mangaId))[mangaId]?.toLong() ?: 0L
+                } else {
+                    localDownloadCount
+                }
 
             val chapterCount =
                 ChapterTable

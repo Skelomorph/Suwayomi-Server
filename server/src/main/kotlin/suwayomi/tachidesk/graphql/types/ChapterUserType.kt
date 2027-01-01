@@ -1,6 +1,7 @@
 package suwayomi.tachidesk.graphql.types
 
 import org.jetbrains.exposed.v1.core.ResultRow
+import suwayomi.tachidesk.archive.ArchiveBridge
 import suwayomi.tachidesk.graphql.server.primitives.Node
 import suwayomi.tachidesk.manga.model.table.ChapterUserTable
 
@@ -17,7 +18,8 @@ class ChapterUserType(
         row[ChapterUserTable.isBookmarked],
         row[ChapterUserTable.lastPageRead],
         row[ChapterUserTable.lastReadAt],
-        row[ChapterUserTable.isDownloaded],
+        row[ChapterUserTable.isDownloaded] ||
+            ArchiveBridge.isChapterArchived(row[ChapterUserTable.chapter].value) == true,
         row[ChapterUserTable.chapter].value,
     )
 }

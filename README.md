@@ -52,35 +52,25 @@ Inherited Suwayomi-Server features include Mihon/Tachiyomi extension support, so
 
 | Tracking | Value |
 | --- | --- |
-| Fork release | `v1.0.0-mod.3.2` |
-| Docker image | `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.3.2` (`:latest`) |
+| Fork release | `v1.0.0-mod.3.3` |
+| Docker image | `ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.3.3` (`:latest`) |
 | Upstream baseline | `Suwayomi/Suwayomi-Server` `master` @ `c10e0a66` (preview `v2.4.2539`, 2026-12-22) |
-| Fork docs updated | 2026-12-31 |
+| Fork docs updated | 2027-01-01 |
 | Changelog | [CHANGELOG-mod.md](CHANGELOG-mod.md) |
 
 ### Features added by this mod
 
-- **Mod REST API** under `/api/v1/mod`:
-  - `POST /api/v1/mod/report` — record a client failure report (`deviceId`, `mangaId`, `chapterId`, `kind`, `message`, `retry`) and optionally trigger a server-side retry by re-enqueueing the chapter through `DownloadManager`.
-  - `POST /api/v1/mod/devices/{deviceId}/sync` — report a device's downloaded/failed/queued/downloading chapter IDs, current chapter progress, storage usage/free, client version, state hash and per-series keep rules (`keepRules`); returns known devices, `serverMod` compatibility, merged downloaded/failed/keep-rule state, `userRevision`. Nullable lists + `stateHash` support heartbeat-only syncs; old clients send full lists unchanged.
-  - `POST /api/v1/mod/devices/{deviceId}/storage` — report per-device storage usage.
-  - `POST /api/v1/mod/devices/{deviceId}/rename` - rename a device record (`{"name":"New name"}`); returns the updated device list.
-  - - `DELETE /api/v1/mod/devices/{deviceId}` — remove a stale device record.
-  - `GET /api/v1/mod/devices` — list known devices (online/revision/progress/storage) and merged chapter/keep-rule state for the authenticated user.
-  - `GET /api/v1/mod/distribution` — JSON activity snapshot; `?view=html` renders the auto-refreshing **Suwayomi Mod Distribution** page showing pages/bytes sent, errors, archive restores and recent per-device transfers.
-  - State is stored per user in `mod-state/user-<id>.json` in the server data directory (one-way migration from legacy `mod-state.json`; atomic writes); endpoints reuse the server's existing authentication (UI login bearer / simple login cookie / basic auth). Device sync is rate limited to 30 requests per 60 seconds per device and returns HTTP 429 with `Retry-After: 60`.
-- **Distribution route + archive metrics**: page events/active transfers/counters carry `route` (`local` / `archive_restored` / `source_online`); `GET /api/v1/mod/distribution` includes `archiveCache` metrics written by the optional archive service (`SUWAYOMI_ARCHIVE_METRICS`), plus the user's `devices` and in-flight `active` transfers.
-- **Source cooldown + archive negative cache**: per-source 429/521-524 cooldown fails page requests fast with 503 and parks the source downloader; 404 restore results are cached for 5 minutes.
-- **Host throttle hardening** (extras/archive-toolkit/throttle_downloads.py): disk hysteresis, source-cooldown pause, periodic restored-cache eviction; active-only queue protection with restored-cache purge in rchive_downloads.py.
-- - **Keep-rule revisions**: keep rules accept an optional Lamport-style `revision`; higher revisions win over timestamp/clock skew (including `off` tombstones), while legacy clients without revisions keep timestamp ordering.
-- **Compatibility handshake**: responses include `serverMod` (`version`, `serverVersion`, `apiVersion`, `capabilities`); clients show compatibility and gate optional features. Additive fields keep older clients working.
-- **Distribution attribution**: clients may send `X-Tsumiru-Device-Id` / `X-Tsumiru-Device-Name` headers on mod API and page requests; the distribution view uses them to attribute transfers without logging secrets.
-- **Optional archive toolkit** (`extras/archive-toolkit/`): sanitized archive service/throttle/WebUI widget scripts plus restore-cache headroom eviction (`ensure_restore_headroom`, 512 MiB reserve), archive restore/eviction metrics, the in-WebUI **Distribution** page (active transfers, devices, route labels, cache pressure), and regression tests. See `extras/archive-toolkit/README.md` for enabling the widget/sidebar link. Host-only secrets/backups/guard wiring stay outside the repository; see `extras/archive-toolkit/README.md`.
-- **Queue-visible chapter state** (`DownloadManager.isChapterPending`, `ChapterType.isDownloaded`): chapters queued/downloading on the server appear available so Tsumiru on-device downloads fetch pages immediately instead of timing out while waiting for the server queue.
-- **Queue-friendly source errors**: chapter page fetches that fail on the upstream source return HTTP 503 instead of 424, so clients keep chapters queued/resumable instead of marking them Failed.
-- **Comix UTF-8 WebView fix** (upstream PR #2623): `loadDataWithBaseURL` pages are served as UTF-8 with a BOM so extensions like Comix can read their signing key.
-- **Optional archive-first restore hook**: when `SUWAYOMI_ARCHIVE_URL` is configured, missing local chapter CBZs are restored from an external archive service (`POST /restore`) before touching the online source. Disabled when the environment variable is unset.
-
+- **Server-controlled limits in admin Server controls** (`Downloader` settings / Distribution page): server queue cap (`maxDownloadQueueSize`, default 0 = unlimited), max parallel sources (default 10), client active series/chapters, pending chapters per series, and client queue size. Values are sent to clients and enforced by the server as the master limit; editable from the mod Distribution page and standard server config settings.
+- **Force resync for an account** (admin only): the Distribution page button or `POST /api/v1/mod/resync` asks all devices linked to the account to reapply keep rules, send full state, and rebuild their download requests on their next sync.
+- **Admin Server controls:** `POST /api/v1/mod/settings` (admin only) updates the server queue/client/source limits; the Distribution page exposes a form for the same values.
+- **Archive-aware serving**: optional archive-first restore for missing chapter files, direct serving of archived chapters to devices without waiting in the source queue, device-confirmed cleanup of restored copies, waiting with a clear status when the archive is unavailable, and archive indexing of both chapters and series; archived chapters count as downloaded on the server (chapter state, series/library counts, chapter filters, and queue checks), while reads/device pulls restore the CBZ from the archive on demand.
+- **Source protection**: up to 10 parallel sources by default (WebUI-settable), one series/chapter at a time per source, one image at a time, per-source chapter/series pauses, source cooldown/parking, and a 20 s stall guard.
+- **Queue-friendly behavior**: queue-visible pending chapters, resumable source failures, per-source pause/resume controls, queue summary API, duplicate detection, and device sync/report APIs for paired Tsumiru Mod clients.
+- **Distribution page and telemetry**: devices, active transfers, route breakdown (local/archive/source), archive cache metrics, paused/blocked sources, and recent activity; optionally embedded in the WebUI.
+- **Mod device API** under `/api/v1/mod`: device sync/storage/rename/delete, failure reports, archive status/chapters/confirm, source pause/resume, and distribution snapshot.
+- **Compatibility and safety**: compatibility handshake, keep-rule conflict resolution, per-user state with atomic writes, bounded device state, and existing Suwayomi data directories stay compatible.
+- **Optional archive toolkit** (`extras/archive-toolkit/`): sanitized archive service, throttle helpers, WebUI widget, restore-cache headroom management, and regression tests.
+- **Comix UTF-8 WebView fix** carried for extensions that rely on the server WebView.
 ### Install / run the mod server
 
 **Option A — Docker Compose (recommended):**
@@ -96,7 +86,7 @@ This builds the fat jar from source, installs it into the matching pinned offici
 ```bash
 # published image (built by GitHub Actions; use a pinned tag or latest):
 docker pull ghcr.io/skelomorph/suwayomi-server:latest
-# OR: docker pull ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.3.0
+# OR: docker pull ghcr.io/skelomorph/suwayomi-server:v1.0.0-mod.3.3
 docker run -d --name suwayomi-mod -p 4567:4567 \
   -v suwayomi-mod-data:/home/suwayomi/.local/share/Tachidesk \
   ghcr.io/skelomorph/suwayomi-server:latest
@@ -138,8 +128,9 @@ Requires JDK 21. Do not use the thin `server/build/libs/server-1.0.jar`; it omit
 
 - `data/server.conf` is seeded from `config/server.conf` on first install and contains safe headless defaults (`systemTrayEnabled=false`, `initialOpenInBrowserEnabled=false`, `downloadAsCbz=true`). Edit `data/server.conf` and restart the container to apply changes. Set `server.authMode` to `UI_LOGIN` or another auth mode before exposing the server publicly.
 - Optional archive-first hook env vars (disabled when unset):
-  - `SUWAYOMI_ARCHIVE_URL` — base URL of the archive service (e.g. `http://172.22.0.1:4579`)
-  - `SUWAYOMI_ARCHIVE_TOKEN` — optional `X-Archive-Token` header value
+  - `SUWAYOMI_ARCHIVE_URL` – base URL of the archive service (e.g. `http://172.22.0.1:4579`)
+  - `SUWAYOMI_ARCHIVE_TOKEN` – optional `X-Archive-Token` header value
+  - `SUWAYOMI_ARCHIVE_INDEX_PATH` – optional local mirror index JSON path (default `/home/suwayomi/.local/share/Tachidesk/mod-state/archive-index.json`). Version 2 format carries `chapterIds`, `mangaIds`, and `chapterManga` (`{"<chapterId>": <mangaId>}`); version 1 `chapterIds`-only indexes remain supported.
 - Compose pins the Docker network to `172.22.0.0/16` (gateway `172.22.0.1`) by default so host services such as an archive service can be reached at a stable gateway; override `SUWAYOMI_SUBNET`/`SUWAYOMI_GATEWAY` in `.env` if needed.
 - `./scripts/update.sh` performs a safe in-place update with config/data metadata backup and previous-image tagging for rollback. See [UPGRADING.md](UPGRADING.md) for the full same-fork and upstream-rebase upgrade procedure; release steps are in [RELEASING.md](RELEASING.md).
 

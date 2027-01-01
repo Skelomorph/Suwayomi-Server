@@ -29,6 +29,8 @@ import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
+import suwayomi.tachidesk.archive.ArchiveBridge
+import suwayomi.tachidesk.archive.ArchiveDownloaded
 import suwayomi.tachidesk.graphql.server.getAttribute
 import suwayomi.tachidesk.graphql.server.primitives.firstRowPerPartition
 import suwayomi.tachidesk.graphql.server.primitives.inIds
@@ -164,10 +166,20 @@ class ChapterFlagCountForMangaDataLoader : KotlinDataLoader<Int, MangaChapterSta
                                     )
                             }
 
+                    val archiveAware = ArchiveBridge.isEnabled() && ArchiveBridge.archivedChapterIdSet().isNotEmpty()
+                    val archiveDownloadCounts =
+                        if (archiveAware) {
+                            ArchiveDownloaded.downloadCountsByManga(userId, ids)
+                        } else {
+                            emptyMap()
+                        }
+
                     ids.map {
-                        statsByMangaId[it] ?: MangaChapterStats(
+                        statsByMangaId[it]?.let { stats ->
+                            if (archiveAware) stats.copy(downloadCount = archiveDownloadCounts[it] ?: 0) else stats
+                        } ?: MangaChapterStats(
                             unreadCount = 0,
-                            downloadCount = 0,
+                            downloadCount = archiveDownloadCounts[it] ?: 0,
                             bookmarkCount = 0,
                         )
                     }

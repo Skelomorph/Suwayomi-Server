@@ -17,13 +17,10 @@ import kotlin.math.ceil
 import kotlin.random.Random
 
 /**
- * LOCAL MOD: per-source parking/backoff with error-class specific timers,
- * persisted across restarts (`<dataRoot>/source-cooldown.json`).
+ * LOCAL MOD: per-source parking/backoff, persisted across restarts (`<dataRoot>/source-cooldown.json`).
  *
- * 403 (blocked/challenge): 12 h first, 24 h cap.
- * 429: Retry-After when present, else 1 m -> 5 m -> 15 m -> 1 h -> 6 h cap.
- * 521-524 (Cloudflare origin): 2 m -> 5 m -> 15 m -> 30 m cap.
- * 5xx/timeouts: 1 m -> 5 m -> 15 m -> 1 h cap.
+ * All parked source failures (403 blocked/challenge, 429, 521-524, 5xx/timeouts, unknown)
+ * share one retry schedule: 5 min -> 15 min -> 30 min -> 1 h -> 4 h -> 12 h cap (+/-15% jitter).
  * 404/410/empty chapter: permanent per-chapter error, does not park the source.
  * Stall (20 s zero activity): per-chapter skip/move to end, does not park the source.
  */
@@ -38,6 +35,7 @@ object SourceRateLimit {
         SERVER_ERROR("SERVER_ERROR_5XX"),
         MISSING("CHAPTER_MISSING"),
         STALLED("STALLED_20S"),
+        LOCAL_ARCHIVE("LOCAL_ARCHIVE_CORRUPT"),
     }
 
     data class ParkState(
@@ -49,6 +47,12 @@ object SourceRateLimit {
         val failures: Int = 0,
         val updatedAt: Long = 0,
         val message: String = "",
+        val chapterId: Int? = null,
+        val mangaId: Int? = null,
+        val stage: String? = null,
+        val exception: String? = null,
+        val rootCause: String? = null,
+        val stackTop: String? = null,
     )
 
     private data class PersistedState(
@@ -66,6 +70,12 @@ object SourceRateLimit {
         var kind: Kind? = null,
         var updatedAt: Long = 0,
         var message: String = "",
+        var chapterId: Int? = null,
+        var mangaId: Int? = null,
+        var stage: String? = null,
+        var exception: String? = null,
+        var rootCause: String? = null,
+        var stackTop: String? = null,
     )
 
     class Failure(
@@ -78,6 +88,7 @@ object SourceRateLimit {
     private const val MINute = 60_000L
     private const val HOUR = 3_600_000L
     private const val DAY = 86_400_000L
+    private val PARK_RETRY_SCHEDULE = listOf(5 * MINute, 15 * MINute, 30 * MINute, HOUR, 4 * HOUR, 12 * HOUR)
 
     private val entries = ConcurrentHashMap<Long, Entry>()
     private val mapper = jacksonObjectMapper()
@@ -115,6 +126,12 @@ object SourceRateLimit {
                                     kind = kind,
                                     updatedAt = state.updatedAt,
                                     message = state.message,
+                                    chapterId = state.chapterId,
+                                    mangaId = state.mangaId,
+                                    stage = state.stage,
+                                    exception = state.exception,
+                                    rootCause = state.rootCause,
+                                    stackTop = state.stackTop,
                                 )
                         }
                     }
@@ -181,6 +198,16 @@ object SourceRateLimit {
 
         if (status == 404 || status == 410) return Failure(Kind.MISSING, status, park = false)
 
+        // A truncated/corrupt local CBZ is a chapter file problem, not a source outage:
+        // do not park the whole source because one local archive cannot be read.
+        val localArchiveCorrupt =
+            message.contains("truncated zip") ||
+                message.contains("zip file is truncated") ||
+                message.contains("error in opening zip") ||
+                message.contains("zip end header not found") ||
+                message.contains("invalid entry crc")
+        if (localArchiveCorrupt) return Failure(Kind.LOCAL_ARCHIVE, status ?: 0, park = false)
+
         val looksBlocked =
             message.contains("attention required") ||
                 message.contains("you have been blocked") ||
@@ -211,23 +238,16 @@ object SourceRateLimit {
         steps: List<Long>,
     ): Long = steps[(failures - 1).coerceAtLeast(0).coerceAtMost(steps.lastIndex)]
 
-    /** Deterministic base wait before jitter. */
+    /** Deterministic base wait before jitter. [retryAfterMs] is informational only. */
     fun baseWaitMs(
         kind: Kind,
         failures: Int,
         retryAfterMs: Long? = null,
     ): Long =
         when (kind) {
-            Kind.BLOCKED, Kind.CHALLENGE -> if (failures <= 1) 12 * HOUR else 24 * HOUR
-            Kind.RATE_LIMITED ->
-                if (retryAfterMs != null && retryAfterMs > 0) {
-                    retryAfterMs
-                } else {
-                    schedule(failures, listOf(MINute, 5 * MINute, 15 * MINute, HOUR, 6 * HOUR))
-                }
-            Kind.ORIGIN_DOWN -> schedule(failures, listOf(2 * MINute, 5 * MINute, 15 * MINute, 30 * MINute))
-            Kind.SERVER_ERROR -> schedule(failures, listOf(MINute, 5 * MINute, 15 * MINute, HOUR))
-            Kind.MISSING, Kind.STALLED -> 0L
+            Kind.MISSING, Kind.STALLED, Kind.LOCAL_ARCHIVE -> 0L
+            Kind.BLOCKED, Kind.CHALLENGE, Kind.RATE_LIMITED, Kind.ORIGIN_DOWN, Kind.SERVER_ERROR ->
+                schedule(failures, PARK_RETRY_SCHEDULE)
         }
 
     /** Applies +/-15% jitter so sources/clients do not retry in lockstep. */
@@ -266,6 +286,8 @@ object SourceRateLimit {
             Kind.SERVER_ERROR -> "Source server error/timeout (5xx) - paused until ${formatUntil(untilMs)}"
             Kind.MISSING -> "Chapter not found or unavailable on source"
             Kind.STALLED -> "Stalled - no data for 20 s, moved to end of queue"
+            Kind.LOCAL_ARCHIVE ->
+                "Local chapter archive is corrupt or truncated (not a source error) - quarantine the file and retry the chapter"
         }
 
     // ---------- state API ----------
@@ -278,21 +300,33 @@ object SourceRateLimit {
 
     fun isCoolingDown(sourceId: Long): Boolean = remainingMs(sourceId) > 0
 
+    private fun toParkState(
+        sourceId: Long,
+        entry: Entry,
+    ): ParkState =
+        ParkState(
+            sourceId = sourceId,
+            status = entry.status,
+            kind = entry.kind?.name ?: "",
+            errorCode = entry.kind?.code ?: "",
+            untilMs = entry.untilMs,
+            failures = entry.failures,
+            updatedAt = entry.updatedAt,
+            message = entry.message,
+            chapterId = entry.chapterId,
+            mangaId = entry.mangaId,
+            stage = entry.stage,
+            exception = entry.exception,
+            rootCause = entry.rootCause,
+            stackTop = entry.stackTop,
+        )
+
     fun parkState(sourceId: Long): ParkState? {
         ensureLoaded()
         val entry = entries[sourceId] ?: return null
         return synchronized(entry) {
             if (entry.untilMs <= now()) return null
-            ParkState(
-                sourceId = sourceId,
-                status = entry.status,
-                kind = entry.kind?.name ?: "",
-                errorCode = entry.kind?.code ?: "",
-                untilMs = entry.untilMs,
-                failures = entry.failures,
-                updatedAt = entry.updatedAt,
-                message = entry.message,
-            )
+            toParkState(sourceId, entry)
         }
     }
 
@@ -304,20 +338,7 @@ object SourceRateLimit {
         return entries
             .mapNotNull { (sourceId, entry) ->
                 synchronized(entry) {
-                    if (entry.untilMs > current) {
-                        ParkState(
-                            sourceId = sourceId,
-                            status = entry.status,
-                            kind = entry.kind?.name ?: "",
-                            errorCode = entry.kind?.code ?: "",
-                            untilMs = entry.untilMs,
-                            failures = entry.failures,
-                            updatedAt = entry.updatedAt,
-                            message = entry.message,
-                        )
-                    } else {
-                        null
-                    }
+                    if (entry.untilMs > current) toParkState(sourceId, entry) else null
                 }
             }.sortedBy { it.untilMs }
     }
@@ -331,10 +352,13 @@ object SourceRateLimit {
     fun noteThrowable(
         sourceId: Long,
         t: Throwable?,
+        chapterId: Int? = null,
+        mangaId: Int? = null,
+        stage: String? = null,
     ): Boolean {
         val failure = classify(t)
         if (!failure.park) return false
-        return park(sourceId, failure)
+        return park(sourceId, failure, t, chapterId, mangaId, stage)
     }
 
     fun noteFailure(
@@ -355,10 +379,23 @@ object SourceRateLimit {
     private fun park(
         sourceId: Long,
         failure: Failure,
+        t: Throwable? = null,
+        chapterId: Int? = null,
+        mangaId: Int? = null,
+        stage: String? = null,
     ): Boolean {
         ensureLoaded()
         val current = now()
         val entry = entries.computeIfAbsent(sourceId) { Entry() }
+        val cause = t?.let { causes(it).lastOrNull() }
+        val exception = t?.let { "${it::class.simpleName}: ${it.message ?: ""}".trim().take(300) }
+        val rootCause =
+            cause?.let { "${it::class.simpleName}: ${it.message ?: ""}".trim().take(300) }
+        val stackTop =
+            t?.stackTrace
+                ?.take(16)
+                ?.joinToString("\n") { frame -> frame.toString() }
+                ?.take(2500)
         synchronized(entry) {
             if (entry.untilMs > current) return false
             entry.failures += 1
@@ -368,6 +405,12 @@ object SourceRateLimit {
             entry.kind = failure.kind
             entry.updatedAt = current
             entry.message = describe(failure.kind, entry.untilMs, failure.retryAfterMs)
+            entry.chapterId = chapterId ?: entry.chapterId
+            entry.mangaId = mangaId ?: entry.mangaId
+            entry.stage = stage
+            entry.exception = exception
+            entry.rootCause = rootCause
+            entry.stackTop = stackTop
         }
         writeState()
         return true
@@ -391,16 +434,7 @@ object SourceRateLimit {
                                 if (entry.untilMs <= 0) {
                                     null
                                 } else {
-                                    ParkState(
-                                        sourceId = sourceId,
-                                        status = entry.status,
-                                        kind = entry.kind?.name ?: "",
-                                        errorCode = entry.kind?.code ?: "",
-                                        untilMs = entry.untilMs,
-                                        failures = entry.failures,
-                                        updatedAt = entry.updatedAt,
-                                        message = entry.message,
-                                    )
+                                    toParkState(sourceId, entry)
                                 }
                             }
                         },

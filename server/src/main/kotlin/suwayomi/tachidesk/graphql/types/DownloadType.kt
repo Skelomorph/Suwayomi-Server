@@ -170,7 +170,7 @@ class DownloadType(
             // We only want to clear the cache for the first DOWNLOADING update once. Doing that above would be more complex
             // and most likely ineffective due to not having a guarantee to ever get an update for a chapter that can be considered as "download completed".
             // Doing it here, while creating a potetial duplicated db read, is easier and ensures that we only clear the cache when needed.
-            val isStale = state == DownloadState.DOWNLOADING && it.pageCount == -1
+            val isStale = state == DownloadState.DOWNLOADING && it.pageCount <= 0
 
             if (!isStale) {
                 return@thenApply it

@@ -38,6 +38,7 @@ import suwayomi.tachidesk.manga.impl.util.storage.ImageResponse.getImageResponse
 import suwayomi.tachidesk.manga.impl.util.storage.ImageUtil
 import suwayomi.tachidesk.mod.ModDistribution
 import suwayomi.tachidesk.mod.SourceGate
+import suwayomi.tachidesk.mod.SourcePagePacing
 import suwayomi.tachidesk.mod.SourceRateLimit
 import suwayomi.tachidesk.manga.model.table.ChapterTable
 import suwayomi.tachidesk.manga.model.table.MangaTable
@@ -121,6 +122,8 @@ object Page {
     suspend fun getTrueImageUrl(
         page: Page,
         source: HttpSource,
+        chapterId: Int? = null,
+        mangaId: Int? = null,
     ): String {
         if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
         if (page.imageUrl == null) {
@@ -128,7 +131,13 @@ object Page {
                 page.imageUrl = SourceGate.withStallTimeout { source.getImageUrl(page) }
                 SourceRateLimit.noteSuccess(source.id)
             } catch (e: Exception) {
-                SourceRateLimit.noteThrowable(source.id, e)
+                SourceRateLimit.noteThrowable(
+                    source.id,
+                    e,
+                    chapterId = chapterId,
+                    mangaId = mangaId,
+                    stage = "page image URL",
+                )
                 throw e
             }
         }
@@ -222,9 +231,17 @@ object Page {
         // One shared per-source permit for image-url resolution + image fetch.
         return SourceGate.withSourcePermit(source.id) {
             if (SourceRateLimit.isCoolingDown(source.id)) throw HttpException(429)
+            // Page pacing: at most ~2.5 online page requests/sec per source.
+            SourcePagePacing.awaitTurn(source.id)
 
             if (pageEntry[PageTable.imageUrl] == null) {
-                val trueImageUrl = getTrueImageUrl(tachiyomiPage, source)
+                val trueImageUrl =
+                    getTrueImageUrl(
+                        tachiyomiPage,
+                        source,
+                        chapterId = chapterId,
+                        mangaId = mangaId,
+                    )
                 transaction {
                     PageTable.update({ (PageTable.chapter eq chapterId) and (PageTable.index eq index) }) {
                         it[imageUrl] = trueImageUrl
@@ -243,7 +260,13 @@ object Page {
                     source.getImage(tachiyomiPage)
                 }.also { SourceRateLimit.noteSuccess(source.id) }
             } catch (e: Exception) {
-                SourceRateLimit.noteThrowable(source.id, e)
+                SourceRateLimit.noteThrowable(
+                    source.id,
+                    e,
+                    chapterId = chapterId,
+                    mangaId = mangaId,
+                    stage = "page image",
+                )
                 throw e
             }
         }

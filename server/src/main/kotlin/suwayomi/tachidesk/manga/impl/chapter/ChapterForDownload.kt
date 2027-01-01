@@ -120,7 +120,13 @@ suspend fun refreshChapterPageList(
                             )
                         }.also { SourceRateLimit.noteSuccess(source.id) }
                 } catch (e: Exception) {
-                    SourceRateLimit.noteThrowable(source.id, e)
+                    SourceRateLimit.noteThrowable(
+                        source.id,
+                        e,
+                        chapterId = chapterId,
+                        mangaId = mangaId,
+                        stage = "page list",
+                    )
                     throw e
                 }
             }.mapIndexed { index, page -> Page(index, page.url, page.imageUrl, page.uri) }
