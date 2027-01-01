@@ -5,31 +5,26 @@ Pairs with **Tsumiru Mod**: https://github.com/Skelomorph/Suwayomi-Tsumiru
 
 ## Server Mod 3.3 - `v1.0.0-mod.3.3` - 2027-01-01
 
-Backlog review: all completed items are archived; #23 (self-hosted runner / GitHub Actions hardening) remains deferred/on hold by user per `HomeLab/docs/suwayomi-backlog.md`. No open in-scope backlog items.
-
 ### New Features
-- **Archive index v2**: the mirror index carries archived series ids (`mangaIds`) and a chapter-to-series mapping (`chapterManga`) alongside chapter ids; `/api/v1/mod/archive/status` and `/api/v1/mod/archive/chapters` expose `indexedSeries`/`mangaIds`, and the archive health endpoint reports indexed series count.
-- **Archived chapters count as downloads on the server**: chapter user/legacy downloaded state, manga and library download counts, chapter download conditions/filters, REST chapter `downloaded`, and download queue checks include archived chapters; reading or device-downloading an archived chapter restores the CBZ on demand, and queued requests for archived chapters no longer re-fetch from online sources.
-- **Server controls**: the admin **Server controls** panel/settings and admin endpoint update the server download queue cap (default unlimited), parallel sources, active series and chapters per device, pending chapters per series, and device queue size without restarting; limits are enforced by the server and clients cannot override them.
-- **Force resync**: an administrator can trigger a full resync from the Distribution page (or `POST /api/v1/mod/resync`); all devices on the account reapply keep rules, send full device state, and rebuild download requests on their next sync.
-- **Native Blocked sources troubleshooting**: the admin Distribution page shows failure count, next retry, failing chapter, stage, exception, root cause and top stack frames for parked sources, with **Clear park & retry** and **Skip failing chapter & retry** (`POST /api/v1/mod/sources/{sourceId}/retry` and `/skip`); `/api/v1/mod/sources` JSON carries the same diagnostics for clients.
-- **Archive fast path**: archived chapters go directly to devices without waiting in the source download queue; lazy page restore serves pages on demand; restored copies are cleaned up after device confirmation via `POST /api/v1/mod/archive/confirm`; `/api/v1/mod/archive/chapters` exposes archived ids.
-
-### Improvements
-- **Active server download rows** keep page counts current so clients can show page progress and percentage.
-- **Archive outage resilience**: local index/status mirrors make archive outages wait instead of falling back to online sources, with status visible to clients and monitoring.
-- **Queue-friendly behavior**: archived/queued requests avoid unnecessary online fetches, parked/rate-limited sources no longer occupy download slots, and queue summary refresh and paused-source state reporting are fixed.
+- **Archive index v2 and server-side archive downloads**: the archive index now includes series ids and a chapter-to-series mapping; `/api/v1/mod/archive/status` and `/archive/chapters` expose indexed chapters and series. Archived chapters count as downloaded on the server (chapter state, manga/library counts, chapter filters, REST `downloaded`, queue checks); reading or device pulls restore from the archive on demand without online source fetches.
+- **Server controls and force resync**: admin **Server controls** (and endpoint) update the download queue cap, parallel sources, device series/chapter limits, pending per series and device queue size without restart; admins can trigger a full device resync so devices reapply keep rules and rebuild download requests.
+- **Blocked sources troubleshooting**: the Distribution page and `/api/v1/mod/sources` show failing chapter, stage, exception, root cause and stack frames with **Clear park & retry** and **Skip failing chapter & retry** actions.
+- **Archive fast path**: archived chapters go straight to devices without the source queue, with lazy page restore, device-confirmed cleanup (`/api/v1/mod/archive/confirm`) and `/archive/chapters`.
 
 ### Changes
-- **Default parallel source downloads raised to 10**, while keeping one chapter per series per source, one image at a time, and existing source pauses to avoid rate limits; editable in the admin Server controls panel.
-- **Unified source retry schedule**: blocked, rate-limited, and timed-out sources all retry after 5 minutes, 15 minutes, 30 minutes, 1 hour, 4 hours, then 12 hours (cap); upstream `Retry-After` hints no longer override the schedule.
-- **Automatic library update interval** now defaults to 4 hours (minimum 1 hour).
-- The old hidden environment-only queue limit was replaced by the WebUI setting, defaulting to unlimited.
+- Default parallel source downloads raised to 10; online source pages are spaced at least 400 ms apart (about 2.5 pages/sec max per source); archive-restored and local pages are unaffected.
+- Unified retry schedule for blocked, rate-limited and timed-out sources: 5m → 15m → 30m → 1h → 4h → 12h cap; `Retry-After` no longer overrides it.
+- Automatic library updates now default to every 4 hours (minimum 1 hour).
+- Old environment-only queue limit replaced by the WebUI setting (default unlimited).
+
+### Improvements
+- Active server download rows keep page counts current for page progress and percentage.
+- Archive outages wait with visible status instead of falling back to online sources.
+- Parked and rate-limited sources no longer occupy download slots; progress no longer flickers between chapters; duplicate downloads, queue ordering, paused-source and queue-summary reporting fixed.
 
 ### Bug Fixes
-- **Fast sources / page burst protection**: fast sources could download several pages per second and trigger rate limits or bans; online source pages are now spaced at least 400 ms apart per source (about 2.5 pages/sec max), still one image at a time; archive-restored and local pages are unaffected.
-- **Corrupt local chapter archives**: a corrupt or truncated local chapter archive is now a per-chapter error (`Local chapter archive is corrupt or truncated`) instead of parking the whole source as a 5xx outage.
-- **Duplicate downloads and queue ordering** fixed; progress no longer flickers between chapters; paused-source/parked state reporting fixed.
+- Fixed fast-source page bursts with per-source 400 ms page spacing.
+- Corrupt or truncated local CBZ files are now a per-chapter error (`Local chapter archive is corrupt or truncated`) instead of parking the whole source as a 5xx outage.
 - Version bumped to `1.0.0-mod.3.3`.
 ## Server Mod 3.2 - `v1.0.0-mod.3.2` - 2026-12-31
 
